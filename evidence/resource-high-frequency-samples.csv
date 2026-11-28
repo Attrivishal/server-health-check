@@ -1,0 +1,8 @@
+Timestamp (UTC),Container,CPU,Memory,Memory %
+2026-11-28T18:51:18Z,server-health-check-monitor-1,0.25%,17.72MiB / 128MiB,13.85%
+2026-11-28T18:51:24Z,server-health-check-monitor-1,7.98%,18.01MiB / 128MiB,14.07%
+2026-11-28T18:51:30Z,server-health-check-monitor-1,0.31%,17.88MiB / 128MiB,13.97%
+2026-11-28T18:51:37Z,server-health-check-monitor-1,0.26%,17.48MiB / 128MiB,13.66%
+2026-11-28T18:51:43Z,server-health-check-monitor-1,0.35%,17.7MiB / 128MiB,13.83%
+2026-11-28T18:51:49Z,server-health-check-monitor-1,0.25%,17.72MiB / 128MiB,13.85%
+2026-11-28T18:51:56Z,server-health-check-monitor-1,0.26%,17.64MiB / 128MiB,13.78%

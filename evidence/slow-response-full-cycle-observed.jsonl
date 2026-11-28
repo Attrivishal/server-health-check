@@ -1,0 +1,32 @@
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200; latency exceeded 1500 ms target", "event": "service_check", "latency_ms": 1704.99, "service": "slowweb", "status": "degraded", "timestamp": "2026-11-28T19:23:48+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200; latency exceeded 1500 ms target", "event": "service_check", "latency_ms": 1704.64, "service": "slowweb", "status": "degraded", "timestamp": "2026-11-28T19:23:58+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200; latency exceeded 1500 ms target", "event": "service_check", "latency_ms": 1704.77, "service": "slowweb", "status": "degraded", "timestamp": "2026-11-28T19:24:08+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200; latency exceeded 1500 ms target", "event": "service_check", "latency_ms": 1706.08, "service": "slowweb", "status": "degraded", "timestamp": "2026-11-28T19:24:18+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200; latency exceeded 1500 ms target", "event": "service_check", "latency_ms": 1706.73, "service": "slowweb", "status": "degraded", "timestamp": "2026-11-28T19:24:28+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200; latency exceeded 1500 ms target", "event": "service_check", "latency_ms": 1708.4, "service": "slowweb", "status": "degraded", "timestamp": "2026-11-28T19:24:38+00:00"}
+{"consecutive_failures": 1, "detail": "TimeoutError: timed out", "event": "service_check", "latency_ms": 2008.36, "service": "slowweb", "status": "suspect", "timestamp": "2026-11-28T19:24:49+00:00"}
+{"consecutive_failures": 2, "detail": "TimeoutError: timed out", "event": "service_check", "latency_ms": 2004.7, "service": "slowweb", "status": "unhealthy", "timestamp": "2026-11-28T19:24:59+00:00"}
+{"detail": "TimeoutError: timed out", "event": "unhealthy", "service": "slowweb", "status": "unhealthy", "timestamp": "2026-11-28T19:24:59+00:00"}
+{"consecutive_failures": 3, "detail": "TimeoutError: timed out", "event": "service_check", "latency_ms": 2003.88, "service": "slowweb", "status": "unhealthy", "timestamp": "2026-11-28T19:25:09+00:00"}
+{"consecutive_failures": 4, "detail": "TimeoutError: timed out", "event": "service_check", "latency_ms": 2008.28, "service": "slowweb", "status": "unhealthy", "timestamp": "2026-11-28T19:25:19+00:00"}
+{"consecutive_failures": 5, "detail": "TimeoutError: timed out", "event": "service_check", "latency_ms": 2003.74, "service": "slowweb", "status": "unhealthy", "timestamp": "2026-11-28T19:25:29+00:00"}
+{"consecutive_failures": 6, "detail": "TimeoutError: timed out", "event": "service_check", "latency_ms": 2005.29, "service": "slowweb", "status": "unhealthy", "timestamp": "2026-11-28T19:25:39+00:00"}
+{"consecutive_failures": 7, "detail": "TimeoutError: timed out", "event": "service_check", "latency_ms": 2003.72, "service": "slowweb", "status": "unhealthy", "timestamp": "2026-11-28T19:25:49+00:00"}
+{"consecutive_failures": 8, "detail": "TimeoutError: timed out", "event": "service_check", "latency_ms": 2006.8, "service": "slowweb", "status": "unhealthy", "timestamp": "2026-11-28T19:25:59+00:00"}
+{"consecutive_failures": 9, "detail": "TimeoutError: timed out", "event": "service_check", "latency_ms": 2004.49, "service": "slowweb", "status": "unhealthy", "timestamp": "2026-11-28T19:26:09+00:00"}
+{"consecutive_failures": 10, "detail": "TimeoutError: timed out", "event": "service_check", "latency_ms": 2004.01, "service": "slowweb", "status": "unhealthy", "timestamp": "2026-11-28T19:26:19+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200", "event": "service_check", "latency_ms": 203.86, "service": "slowweb", "status": "healthy", "timestamp": "2026-11-28T19:26:27+00:00"}
+{"detail": "HTTP 200; expected 200", "event": "recovered", "service": "slowweb", "status": "healthy", "timestamp": "2026-11-28T19:26:27+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200", "event": "service_check", "latency_ms": 206.5, "service": "slowweb", "status": "healthy", "timestamp": "2026-11-28T19:26:37+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200", "event": "service_check", "latency_ms": 208.05, "service": "slowweb", "status": "healthy", "timestamp": "2026-11-28T19:26:47+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200", "event": "service_check", "latency_ms": 205.67, "service": "slowweb", "status": "healthy", "timestamp": "2026-11-28T19:26:57+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200", "event": "service_check", "latency_ms": 208.33, "service": "slowweb", "status": "healthy", "timestamp": "2026-11-28T19:27:07+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200", "event": "service_check", "latency_ms": 210.52, "service": "slowweb", "status": "healthy", "timestamp": "2026-11-28T19:27:17+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200", "event": "service_check", "latency_ms": 209.91, "service": "slowweb", "status": "healthy", "timestamp": "2026-11-28T19:27:27+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200", "event": "service_check", "latency_ms": 208.69, "service": "slowweb", "status": "healthy", "timestamp": "2026-11-28T19:27:37+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200", "event": "service_check", "latency_ms": 207.29, "service": "slowweb", "status": "healthy", "timestamp": "2026-11-28T19:27:47+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200", "event": "service_check", "latency_ms": 202.89, "service": "slowweb", "status": "healthy", "timestamp": "2026-11-28T19:27:57+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200", "event": "service_check", "latency_ms": 206.38, "service": "slowweb", "status": "healthy", "timestamp": "2026-11-28T19:28:07+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200", "event": "service_check", "latency_ms": 205.94, "service": "slowweb", "status": "healthy", "timestamp": "2026-11-28T19:28:17+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200", "event": "service_check", "latency_ms": 207.61, "service": "slowweb", "status": "healthy", "timestamp": "2026-11-28T19:28:27+00:00"}
+{"consecutive_failures": 0, "detail": "HTTP 200; expected 200", "event": "service_check", "latency_ms": 205.7, "service": "slowweb", "status": "healthy", "timestamp": "2026-11-28T19:28:37+00:00"}

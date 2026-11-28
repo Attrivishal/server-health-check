@@ -1,0 +1,25 @@
+{
+  "services": [
+    {
+      "name": "web",
+      "type": "http",
+      "url": "http://web:80/",
+      "expected_status": 200,
+      "max_latency_ms": 1500
+    },
+    {
+      "name": "redis",
+      "type": "tcp",
+      "host": "redis",
+      "port": 6379,
+      "max_latency_ms": 500
+    },
+    {
+      "name": "slowweb",
+      "type": "http",
+      "url": "http://slowweb:8081/slow",
+      "expected_status": 200,
+      "max_latency_ms": 1500
+    }
+  ]
+}

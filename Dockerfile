@@ -1,0 +1,22 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    SERVICES_CONFIG=/app/config/services.json \
+    THRESHOLDS_CONFIG=/app/config/thresholds.json \
+    LOG_FILE=/var/log/server-health-check/monitor.jsonl \
+    HEARTBEAT_FILE=/tmp/monitor-heartbeat
+
+WORKDIR /app
+COPY src/health_monitor.py /app/health_monitor.py
+COPY config/services.json config/thresholds.json /app/config/
+
+RUN mkdir -p /var/log/server-health-check \
+    && chown -R 10001:10001 /app /var/log/server-health-check /tmp
+
+USER 10001:10001
+
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
+  CMD python -c "from pathlib import Path; import os,time,sys; p=Path(os.getenv('HEARTBEAT_FILE','/tmp/monitor-heartbeat')); sys.exit(0 if p.exists() and time.time()-p.stat().st_mtime < 30 else 1)"
+
+CMD ["python", "/app/health_monitor.py"]
