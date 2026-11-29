@@ -28,7 +28,19 @@ services:
       - ./test_support:/app:ro
     environment:
       RESPONSE_DELAY_SECONDS: "0.2"
+      STARTUP_DELAY_SECONDS: "${SLOWWEB_STARTUP_DELAY_SECONDS:-0}"
+      NEVER_READY: "${SLOWWEB_NEVER_READY:-false}"
       PORT: "8081"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/healthz', timeout=1)"
+      interval: 2s
+      timeout: 2s
+      retries: 3
+      start_period: 15s
     restart: unless-stopped
 
   monitor:
