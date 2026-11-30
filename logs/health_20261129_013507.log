@@ -1,0 +1,50 @@
+========================================
+SERVER HEALTH CHECK - Sun Nov 29 01:35:07 IST 2026
+Server: VISHALs-MacBook-Air.local
+========================================
+
+=== SYSTEM INFORMATION ===
+Hostname: VISHALs-MacBook-Air.local
+Uptime: 
+Kernel: 27.2.0
+
+=== CPU & MEMORY ===
+CPU Load: 
+Memory OK: MB free
+
+=== DISK SPACE ===
+Disk: 20% used (54Gi free)
+
+=== SERVICES ===
+ssh: Stopped
+cron: Stopped
+nginx: Stopped
+mysql: Stopped
+
+=== NETWORK ===
+Internet: Connected
+Port Status:
+  SSH (22): Not listening
+  HTTP (80): Not listening
+
+=== SECURITY ===
+WARNING: Found files with 777 permissions:
+/Users/tozo/Downloads/salesmind-app-backup/backend/node_modules/.bin/openai.cmd
+/Users/tozo/Downloads/salesmind-app-backup/backend/node_modules/.bin/nodetouch.cmd
+/Users/tozo/Downloads/salesmind-app-backup/backend/node_modules/.bin/semver.cmd
+
+=== LOGS ===
+No recent errors in logs
+
+
+========================================
+CHECK COMPLETE - SUMMARY
+========================================
+Summary:
+  Server: VISHALs-MacBook-Air.local
+  Uptime: 
+  Memory free: MB
+  Services running: 0/       4
+  Errors in last hour:        0
+  Check completed: Sun Nov 29 01:35:15 IST 2026
+

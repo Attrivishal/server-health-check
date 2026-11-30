@@ -1,0 +1,18 @@
+test_loads_http_and_tcp_services_and_thresholds (test_monitor.ConfigurationTests.test_loads_http_and_tcp_services_and_thresholds) ... ok
+test_rejects_unsupported_check_type (test_monitor.ConfigurationTests.test_rejects_unsupported_check_type) ... ok
+test_http_check_accepts_expected_status (test_monitor.NetworkCheckTests.test_http_check_accepts_expected_status) ... ok
+test_tcp_check_connects_to_listening_socket (test_monitor.NetworkCheckTests.test_tcp_check_connects_to_listening_socket) ... ok
+test_tcp_check_reports_connection_refused (test_monitor.NetworkCheckTests.test_tcp_check_reports_connection_refused) ... ok
+test_first_failure_is_suspect_not_unhealthy (test_monitor.StateTransitionTests.test_first_failure_is_suspect_not_unhealthy) ... ok
+test_first_success_ends_startup_grace_period (test_monitor.StateTransitionTests.test_first_success_ends_startup_grace_period) ... ok
+test_healthy_result_after_failure_transitions_to_recovered (test_monitor.StateTransitionTests.test_healthy_result_after_failure_transitions_to_recovered) ... ok
+test_never_ready_service_eventually_becomes_unhealthy (test_monitor.StateTransitionTests.test_never_ready_service_eventually_becomes_unhealthy) ... ok
+test_recovery_does_not_rearm_startup_grace (test_monitor.StateTransitionTests.test_recovery_does_not_rearm_startup_grace) ... ok
+test_second_consecutive_failure_transitions_to_unhealthy (test_monitor.StateTransitionTests.test_second_consecutive_failure_transitions_to_unhealthy) ... ok
+test_slow_success_is_degraded (test_monitor.StateTransitionTests.test_slow_success_is_degraded) ... ok
+test_startup_failures_are_suppressed_during_grace (test_monitor.StateTransitionTests.test_startup_failures_are_suppressed_during_grace) ... ok
+
+----------------------------------------------------------------------
+Ran 13 tests in 0.525s
+
+OK
