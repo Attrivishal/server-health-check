@@ -5,21 +5,24 @@
       "type": "http",
       "url": "http://web:80/",
       "expected_status": 200,
-      "max_latency_ms": 1500
+      "max_latency_ms": 1500,
+      "startup_grace_seconds": 5
     },
     {
       "name": "redis",
       "type": "tcp",
       "host": "redis",
       "port": 6379,
-      "max_latency_ms": 500
+      "max_latency_ms": 500,
+      "startup_grace_seconds": 5
     },
     {
       "name": "slowweb",
       "type": "http",
       "url": "http://slowweb:8081/slow",
       "expected_status": 200,
-      "max_latency_ms": 1500
+      "max_latency_ms": 1500,
+      "startup_grace_seconds": 15
     }
   ]
 }
