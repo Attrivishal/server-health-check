@@ -1,13 +1,14 @@
+
 # Server Health Check
 
-A service-health monitoring project with two separate implementations:
+A lightweight service-health monitoring project with two separate implementations:
 
 1. **Linux host monitoring** — the original Bash-based checker (`checkup.sh` and `install.sh`).
-2. **Container service monitoring** — a Python-based monitor that runs in Docker Compose and checks configured HTTP and TCP endpoints.
+2. **Container service monitoring** — a Python monitor that runs in Docker Compose and checks configured HTTP and TCP endpoints.
 
-The current development work focuses on the container implementation. It monitors services, evaluates their availability and response latency, records state changes, and provides a repeatable environment for failure and recovery testing.
+The current development work focuses on the Python container-monitoring implementation. It evaluates service availability and response latency, tolerates temporary failures during configured startup grace periods, detects sustained failures, tracks recovery, and writes structured JSONL events.
 
-This project focuses on practical infrastructure monitoring and reliability experiments. It is not a complete observability platform, production alerting system, or replacement for dedicated host-monitoring agents.
+Docker Compose provides a controlled environment for exercising delayed startup, permanently unavailable services, recovery, and failures that occur after recovery. This is an engineering test project, not a complete observability platform, a production alerting system, or a replacement for dedicated host-monitoring agents.
 
 ---
 
@@ -15,7 +16,7 @@ This project focuses on practical infrastructure monitoring and reliability expe
 
 ### The problem
 
-A service can be running while the application it provides is unavailable or responding too slowly. Simply checking whether a process exists does not necessarily tell us whether users can successfully access that service.
+A service can be running while the application it provides is unavailable or responding too slowly. Checking only whether a process or container exists does not necessarily establish that the service is ready to accept requests.
 
 A useful health-monitoring system should be able to:
 
@@ -24,34 +25,44 @@ A useful health-monitoring system should be able to:
 - Check whether a TCP connection can be established.
 - Measure response latency.
 - Identify slow but successful responses.
-- Distinguish temporary failures from sustained failures.
+- Distinguish temporary startup failures from sustained failures.
+- Track whether a service has ever become healthy.
 - Recognize when a previously failing service recovers.
+- Detect a new failure after recovery without reapplying the initial startup grace period.
 - Record monitoring results for troubleshooting and analysis.
-- Operate with defined CPU and memory constraints.
+- Operate within defined CPU and memory constraints.
 
 ### Project objective
 
-The objective is to build a lightweight monitoring system that repeatedly checks configured services and reports their operational state.
+The objective is to build a lightweight monitor that repeatedly checks configured services and reports their operational state. The Python monitor performs concurrent HTTP and TCP checks, evaluates availability and latency, applies per-service startup grace periods, and generates structured JSONL events.
 
-The Python monitor performs these checks, evaluates their results, and generates structured JSONL events.
+The current acceptance targets for the container implementation are:
 
-Docker Compose provides a controlled environment in which different service failures, response delays, timeouts, and recovery conditions can be tested.
+| Requirement | Target |
+|---|---:|
+| Initial service checks | Begin within 5 seconds of monitor startup |
+| Startup grace | No false `unhealthy` alert during a configured 15-second startup window |
+| Never-ready service | Detect within 30 seconds of its first failed probe |
+| Recovery | Reset the consecutive-failure count and emit a recovery event |
+| Post-recovery failure | Apply normal failure detection; do not restart the initial startup grace period |
 
-### What the project currently monitors
+These targets are specific to the current task configuration and test environment. They are not universal service-level objectives.
+
+### Monitored services
 
 | Service | Monitoring method | Purpose |
 |---|---|---|
 | Nginx (`web`) | HTTP | Checks whether the web endpoint returns the expected HTTP status. |
 | Redis (`redis`) | TCP | Checks whether the Redis TCP port accepts connections. |
-| Slow HTTP server (`slowweb`) | HTTP | Tests response latency, degraded states, and timeout handling. |
+| Slow HTTP server (`slowweb`) | HTTP | Exercises delayed startup, delayed responses, permanent unavailability, and recovery. |
 
-The delayed HTTP server is a controlled test dependency. It allows response delays to be introduced without relying on an external service.
+The delayed HTTP server is a controlled test dependency. It allows startup and readiness behaviour to be changed without relying on an external service.
 
 ---
 
 ## 2. Project Architecture
 
-The project has two distinct monitoring paths.
+The repository contains two distinct monitoring paths.
 
 ### A. Original Linux host-monitoring implementation
 
@@ -64,59 +75,48 @@ Main files:
 - `config/service.txt`
 - `config/thresholds.txt`
 
-This implementation was the starting point of the repository.
-
-It is Linux-oriented and relies on Linux-specific utilities and service-management commands. It is separate from the newer Python container monitor.
+This implementation is Linux-oriented and relies on Linux-specific utilities and service-management commands. It is separate from the Python container monitor and is not covered by the Python unit-test suite described below.
 
 ### B. Python container-monitoring implementation
 
-The newer implementation uses Python and Docker Compose to monitor services running inside a container network.
+The container implementation uses Python and Docker Compose to monitor services on a private Compose network.
 
 Main components:
 
-- Python monitoring application.
-- JSON-based service configuration.
-- JSON-based monitoring thresholds.
-- Docker image.
-- Docker Compose environment.
-- Nginx service.
-- Redis service.
-- Delayed HTTP test server.
-- Python unit tests.
-- GitHub Actions test workflow.
+- Python monitoring application (`src/health_monitor.py`).
+- JSON service configuration (`config/services.json`).
+- JSON monitoring thresholds (`config/thresholds.json`).
+- Docker image (`Dockerfile`).
+- Docker Compose environment (`compose.yaml`).
+- Nginx HTTP service.
+- Redis TCP service.
+- Controllable delayed HTTP test server (`test_support/delayed_server.py`).
+- Python regression tests (`tests/test_monitor.py`).
+- JSONL monitoring output (`logs/monitor.jsonl`).
+- Experiment evidence (`evidence/`).
 
 ### High-level architecture
 
 ```mermaid
 flowchart TB
     Operator["Developer / Operator"]
-
     subgraph Compose["Docker Compose Environment"]
         Monitor["Python Health Monitor"]
-
         subgraph Targets["Monitored Services"]
             Web["Nginx - HTTP"]
             Redis["Redis - TCP"]
-            SlowWeb["Delayed Python HTTP Server"]
+            SlowWeb["Controllable Python HTTP Server"]
         end
-
         Monitor -->|"HTTP GET /"| Web
         Monitor -->|"TCP connection :6379"| Redis
         Monitor -->|"HTTP GET /slow"| SlowWeb
     end
-
-    Config["services.json"]
-    Thresholds["thresholds.json"]
-
-    Config --> Monitor
-    Thresholds --> Monitor
-
+    Config["services.json"] --> Monitor
+    Thresholds["thresholds.json"] --> Monitor
     Monitor -->|"JSONL events"| DockerLogs["Docker Container Logs"]
     Monitor -->|"Append events"| LogFile["logs/monitor.jsonl"]
     Monitor -->|"Update heartbeat"| Heartbeat["Heartbeat File"]
-
-    Heartbeat --> DockerHealth["Docker Health Check"]
-
+    Heartbeat --> DockerHealth["Monitor Container Health Check"]
     Operator -->|"Docker Compose commands"| Compose
 ```
 
@@ -124,23 +124,31 @@ flowchart TB
 
 | Component | Responsibility |
 |---|---|
-| Python Monitor | Performs service checks, measures latency, evaluates states, and records monitoring events. |
-| Service Configuration | Defines monitored services, endpoints, check types, and latency objectives. |
-| Threshold Configuration | Defines monitoring frequency, request timeout, and consecutive-failure threshold. |
+| Python Monitor | Dispatches service checks concurrently, evaluates availability and latency, maintains per-service state, and records events. |
+| Service Configuration | Defines monitored services, endpoints, check types, latency objectives, and startup grace periods. |
+| Threshold Configuration | Defines the monitoring interval, request timeout, and consecutive-failure threshold. |
 | Dockerfile | Builds the monitor image and configures its runtime environment. |
-| Docker Compose | Creates the monitoring environment and starts the monitor and its dependencies. |
+| Docker Compose | Creates the environment and starts the monitor and its dependencies. |
 | Nginx | Provides an HTTP service for availability testing. |
 | Redis | Provides a TCP service for connection testing. |
-| Delayed HTTP Server | Introduces controllable response delays for performance and timeout experiments. |
-| Unit Tests | Validate configuration handling, network checks, and monitoring-state behavior. |
-| GitHub Actions | Executes the Python unit-test suite automatically. |
-| Evidence Directory | Stores experiment data, observations, and test results. |
+| Delayed HTTP Server | Simulates startup delay, never-ready behaviour, response delay, and controllable recovery/failure. |
+| Unit Tests | Validate configuration, network checks, startup grace, state transitions, and recovery behaviour. |
+| GitHub Actions | Runs the Python unit-test suite automatically. |
+| Evidence Directory | Stores experiment data, observations, and validation results. |
+
+### Independent monitor startup
+
+The Compose configuration uses `condition: service_started` for the monitor's dependencies (`web`, `redis`, and `slowweb`). This allows the monitor container to start after the dependency containers have started; Compose does not wait for their health checks to become healthy first.
+
+This dependency condition is part of the starting Compose configuration and is retained and validated by the current work. It should not be described as a newly introduced change.
+
+The monitor's startup grace period is separate from Docker's own health-check `start_period`. The Python monitor uses `startup_grace_seconds` to determine how its service-state logic treats failed probes during initial readiness. Docker's `start_period` affects Docker's container health-check accounting.
 
 ---
 
 ## 3. How the Monitoring System Works
 
-The monitoring application follows a repeated monitoring cycle.
+The monitoring application runs repeated cycles. Within each cycle, it submits the configured service checks concurrently using a `ThreadPoolExecutor`, collects the results, evaluates each service independently, writes events, updates the heartbeat, and waits for the remaining interval.
 
 ### Execution flow
 
@@ -148,60 +156,56 @@ The monitoring application follows a repeated monitoring cycle.
 flowchart TD
     A["Start Monitor"] --> B["Load services.json"]
     B --> C["Load thresholds.json"]
-    C --> D["Initialize Monitoring State"]
-    D --> E["Start Monitoring Cycle"]
-
-    E --> F["Select Next Service"]
-    F --> G{"Check Type?"}
-
-    G -->|"HTTP"| H["Send HTTP Request"]
-    G -->|"TCP"| I["Attempt TCP Connection"]
-
-    H --> J["Measure Response Latency"]
-    I --> J
-
-    J --> K["Evaluate Availability"]
-    K --> L{"Check Successful?"}
-
-    L -->|"No"| M["Increment Failure Counter"]
-    L -->|"Yes"| N{"Latency Within Objective?"}
-
-    N -->|"Yes"| O["Healthy"]
-    N -->|"No"| P["Degraded"]
-
-    M --> Q{"Failure Threshold Reached?"}
-    Q -->|"No"| R["Suspect"]
-    Q -->|"Yes"| S["Unhealthy"]
-
-    O --> T["Write JSONL Event"]
-    P --> T
-    R --> T
-    S --> T
-
-    T --> U{"More Services?"}
-    U -->|"Yes"| F
-    U -->|"No"| V["Update Heartbeat"]
-    V --> W["Wait Remaining Interval"]
+    C --> D["Initialize per-service state"]
+    D --> E["Start monitoring cycle"]
+    E --> F["Dispatch checks concurrently"]
+    F --> G["HTTP requests and TCP connections"]
+    G --> H["Collect check results"]
+    H --> I["Evaluate each service"]
+    I --> J{"Check successful?"}
+    J -->|"Yes"| K{"Latency within objective?"}
+    K -->|"Yes"| L["Healthy"]
+    K -->|"No"| M["Degraded"]
+    J -->|"No"| N{"Ever healthy?"}
+    N -->|"No"| O{"Within startup grace?"}
+    O -->|"Yes"| P["Starting"]
+    O -->|"No"| Q["Count consecutive failures"]
+    N -->|"Yes"| Q
+    Q --> R{"Failure threshold reached?"}
+    R -->|"No"| S["Suspect"]
+    R -->|"Yes"| T["Unhealthy"]
+    L --> U["Write JSONL events"]
+    M --> U
+    P --> U
+    S --> U
+    T --> U
+    U --> V["Update heartbeat"]
+    V --> W["Wait remaining interval"]
     W --> E
 ```
 
 ### Step-by-step execution
 
 1. The monitor starts inside its Docker container.
-2. It loads the monitored services from `config/services.json`.
-3. It loads monitoring thresholds from `config/thresholds.json`.
-4. It initializes the monitoring state for each configured service.
-5. It checks each service in configuration order.
-6. HTTP checks send requests to the configured URL.
-7. TCP checks attempt to establish a socket connection.
-8. The monitor measures the duration of each check.
-9. The result is evaluated against availability and latency criteria.
-10. The service state and consecutive-failure counter are updated.
-11. A structured JSONL event is written.
-12. The monitor updates its heartbeat after completing the cycle.
-13. It waits for the remaining configured interval and starts another cycle.
+2. It loads monitored services from `config/services.json`.
+3. It loads global thresholds from `config/thresholds.json`.
+4. It initializes an independent state object for each service.
+5. At the beginning of each cycle, it records the probe-start timestamp and submits all service checks to a thread pool.
+6. HTTP checks send requests to their configured URLs; TCP checks attempt socket connections.
+7. Each check measures its own execution latency.
+8. The monitor collects each result and evaluates it against the relevant service configuration and state.
+9. For a service that has never been healthy, a failed probe is treated as `starting` while its configured startup grace period remains active.
+10. Startup failures during that grace period do not increment the consecutive-failure counter.
+11. After grace expires, subsequent failed probes increment the counter. A service becomes `suspect` before it reaches the configured failure threshold, then `unhealthy` when the threshold is reached.
+12. Once a service has been healthy, the initial startup grace period is not applied again to later failures.
+13. A successful probe resets the consecutive-failure counter. A transition from `suspect` or `unhealthy` to `healthy` emits a `recovered` event.
+14. The monitor writes structured JSONL records, updates its heartbeat after completing the cycle, and waits for the remaining configured interval.
 
-The current implementation performs checks sequentially rather than concurrently.
+### Concurrent checks and timing
+
+All probes in a cycle are submitted before the monitor waits for individual results. This prevents a slow service from delaying the *start* of checks for later services in the configuration.
+
+The monitor records `check_started_at` and `seconds_since_monitor_start` so initial probe timing can be inspected. Actual completion and collection still depend on each endpoint's response time and configured timeout.
 
 ---
 
@@ -209,124 +213,107 @@ The current implementation performs checks sequentially rather than concurrently
 
 ### HTTP health checks
 
-HTTP checks verify that a configured endpoint returns the expected HTTP status code.
+HTTP checks verify that a configured endpoint returns the expected status code.
 
-Current monitored endpoint:
-
-```text
-http://web:80/
-```
-
-Expected response:
+Current endpoints:
 
 ```text
-HTTP 200
+web:     http://web:80/
+slowweb: http://slowweb:8081/slow
 ```
 
 The monitor records:
 
 - Service name.
-- HTTP status.
+- Actual and expected HTTP status in the detail field.
 - Request latency.
 - Monitoring state.
 - Consecutive failures.
-- Result details.
-- Timestamp.
+- Probe start time and elapsed startup time.
+- Whether the service has ever been healthy.
+- Result details and timestamp.
 
-A successful HTTP response does not automatically mean the service is healthy. Its measured latency is also evaluated.
+A successful HTTP response does not automatically mean the service is healthy. Measured latency is also compared with the service's configured objective.
 
 ### TCP health checks
 
 TCP checks verify whether a connection can be established to a configured hostname and port.
 
-Current monitored endpoint:
+Current endpoint:
 
 ```text
 Host: redis
 Port: 6379
 ```
 
-The monitor attempts a TCP connection and measures the time required.
-
 A successful connection indicates that the TCP endpoint is reachable. It does not verify Redis authentication, Redis commands, or application-level functionality.
 
 ### Response latency monitoring
 
-Every check measures its execution time.
+Every probe measures its execution time. Each service has its own `max_latency_ms` objective.
 
-For example:
+For example, if a service returns its expected HTTP status in 1,700 ms and its configured objective is 1,500 ms, the check succeeds at the protocol level but the service is classified as `degraded`.
 
-| Response latency | Expected interpretation |
-|---|---|
-| 100 ms | Healthy |
-| 450 ms | Healthy for the current Nginx endpoint |
-| 1,700 ms | Degraded if the objective is 1,500 ms |
-| Request timeout | Failed check |
-
-Latency objectives are configured separately for each service.
+A timeout or unexpected HTTP status is a failed check, not a slow successful response.
 
 ---
 
 ## 5. Service State Management
 
-The monitoring application uses five states.
+The Python monitor uses six states.
 
 | State | Meaning |
 |---|---|
-| `unknown` | The monitor has not evaluated the service yet in the current process. |
+| `unknown` | The monitor has not yet evaluated the service in the current monitor process. |
+| `starting` | The service has not yet been healthy and a failed probe occurred within its configured startup grace period. Startup failures in this state do not increment the consecutive-failure counter. |
 | `healthy` | The check succeeded and latency is within the configured objective. |
 | `degraded` | The check succeeded, but response latency exceeded its objective. |
-| `suspect` | A check failed, but the consecutive-failure threshold has not been reached. |
+| `suspect` | A check failed after startup grace, or after the service was previously healthy, but the consecutive-failure threshold has not been reached. |
 | `unhealthy` | The configured number of consecutive checks failed. |
+
+### Startup grace-period handling
+
+Each service can define `startup_grace_seconds` independently in `config/services.json`.
+
+The monitor records `first_check_at` using a monotonic clock. If a service has not yet been healthy and a failed probe occurs before the configured grace period expires, the monitor assigns the `starting` state and leaves the consecutive-failure counter at zero.
+
+When the grace period expires, failed probes are counted normally. Successful probes set `ever_healthy` to `true` and move the service to `healthy` or `degraded`, depending on latency.
+
+The startup grace period is an initial-readiness allowance. It is not a recurring outage allowance. Once `ever_healthy` is true, a later outage is evaluated immediately using the normal consecutive-failure threshold.
 
 ### Failure handling
 
-The monitor does not immediately classify a service as unhealthy after one failed check.
+The current configuration requires two consecutive failed checks after startup grace has expired (or after a previously healthy service fails).
 
-The current configuration requires two consecutive failures.
-
-Example:
+With a 9-second monitoring interval and two consecutive failures, the expected never-ready sequence is:
 
 ```text
-First failed check
-        |
-        v
-     SUSPECT
-        |
-        v
-Second failed check
-        |
-        v
-    UNHEALTHY
+First failed probe (0 s)      -> starting
+Second failed probe (9 s)     -> starting
+Third failed probe (18 s)    -> suspect
+Fourth failed probe (27 s)   -> unhealthy
 ```
 
-This helps avoid treating one transient failure as a sustained outage.
+The actual observed Docker timing is recorded in the validation evidence and may vary slightly with scheduling and endpoint response time.
 
 ### Recovery handling
 
-When a successful check occurs, the consecutive-failure counter is reset to zero.
+When a successful check occurs, the consecutive-failure counter is reset to zero and `first_failure_at` is cleared. A successful check after a `suspect` or `unhealthy` state transitions the service to `healthy` (provided latency is within the objective) and emits a separate `recovered` event.
 
-If a previously suspect or unhealthy service returns to a successful response within its latency objective, it transitions to `healthy`.
-
-The monitor records a separate `recovered` event.
+The `ever_healthy` flag remains true after recovery. Therefore, if the service fails again, it does not return to the initial `starting` state or receive another startup grace period. Its subsequent failures are evaluated using the regular failure threshold.
 
 ### Degraded state
 
-A service can return HTTP 200 and still perform poorly.
+Availability and performance are separate measurements. A service can return HTTP 200 and still perform poorly.
 
-For example:
+Example:
 
 ```text
 Expected status: 200
 Actual status:   200
 Latency:         1,708 ms
 Latency target:  1,500 ms
-```
-
-The monitor classifies this result as:
-
-```text
-degraded
+Resulting state: degraded
 ```
 
 A slow successful response does not increment the consecutive-failure counter.
@@ -336,25 +323,24 @@ A slow successful response does not increment the consecutive-failure counter.
 ```mermaid
 stateDiagram-v2
     [*] --> unknown
-
-    unknown --> healthy: Successful check
-    unknown --> degraded: Slow successful check
-    unknown --> suspect: Failed check
-
+    unknown --> starting: Failed probe within startup grace
+    unknown --> healthy: Successful check within latency objective
+    unknown --> degraded: Successful check above latency objective
+    starting --> starting: Failed probe during grace
+    starting --> suspect: Grace expired and a probe fails
+    starting --> healthy: Successful check within latency objective
+    starting --> degraded: Successful check above latency objective
     healthy --> degraded: Latency exceeds objective
     degraded --> healthy: Latency returns within objective
-
     healthy --> suspect: Failed check
     degraded --> suspect: Failed check
-
     suspect --> unhealthy: Failure threshold reached
     suspect --> healthy: Successful check / recovered
-
     unhealthy --> healthy: Successful check / recovered
     unhealthy --> unhealthy: Additional failed check
 ```
 
-The state is maintained in memory. It is not restored from previous JSONL records after a monitor restart. Therefore, the monitor begins with `unknown` states after restarting and establishes the current states through new checks.
+State is held in memory and is not restored from previous JSONL records after a monitor restart. A restarted monitor initializes new state objects and establishes current service states through fresh checks.
 
 ---
 
@@ -364,7 +350,7 @@ The Python monitor uses two JSON configuration files.
 
 ### A. `config/services.json`
 
-This file defines the services being monitored.
+This file defines monitored services, endpoints, expected HTTP statuses, latency objectives, and per-service startup grace periods.
 
 Current configuration:
 
@@ -376,21 +362,24 @@ Current configuration:
       "type": "http",
       "url": "http://web:80/",
       "expected_status": 200,
-      "max_latency_ms": 1500
+      "max_latency_ms": 1500,
+      "startup_grace_seconds": 15
     },
     {
       "name": "redis",
       "type": "tcp",
       "host": "redis",
       "port": 6379,
-      "max_latency_ms": 500
+      "max_latency_ms": 500,
+      "startup_grace_seconds": 15
     },
     {
       "name": "slowweb",
       "type": "http",
       "url": "http://slowweb:8081/slow",
       "expected_status": 200,
-      "max_latency_ms": 1500
+      "max_latency_ms": 1500,
+      "startup_grace_seconds": 15
     }
   ]
 }
@@ -401,27 +390,29 @@ Supported check types:
 - `http`
 - `tcp`
 
-HTTP configuration includes:
+HTTP configuration fields:
 
 | Field | Description |
 |---|---|
 | `name` | Unique service identifier. |
 | `type` | HTTP check type. |
 | `url` | HTTP or HTTPS endpoint. |
-| `expected_status` | Expected HTTP response status. |
-| `max_latency_ms` | Maximum acceptable response latency. |
+| `expected_status` | Expected HTTP response status, from 100 through 599. |
+| `max_latency_ms` | Finite positive maximum acceptable response latency. |
+| `startup_grace_seconds` | Finite non-negative initial readiness grace period in seconds. |
 
-TCP configuration includes:
+TCP configuration fields:
 
 | Field | Description |
 |---|---|
 | `name` | Unique service identifier. |
 | `type` | TCP check type. |
 | `host` | Hostname or IP address. |
-| `port` | TCP port. |
-| `max_latency_ms` | Maximum acceptable connection latency. |
+| `port` | TCP port, from 1 through 65535. |
+| `max_latency_ms` | Finite positive maximum acceptable connection latency. |
+| `startup_grace_seconds` | Finite non-negative initial readiness grace period in seconds. |
 
-The configuration loader validates service definitions, supported check types, endpoint information, service names, ports, and latency values.
+The configuration loader validates service definitions, unique service names, supported check types, endpoint information, ports, latency values, and startup grace values. A missing startup grace value defaults to zero for compatibility with older service configurations.
 
 ### B. `config/thresholds.json`
 
@@ -431,7 +422,7 @@ Current configuration:
 
 ```json
 {
-  "check_interval_seconds": 10,
+  "check_interval_seconds": 9,
   "timeout_seconds": 2,
   "max_consecutive_failures": 2
 }
@@ -439,61 +430,55 @@ Current configuration:
 
 | Setting | Current value | Purpose |
 |---|---:|---|
-| `check_interval_seconds` | 10 seconds | Target interval between monitoring cycles. |
-| `timeout_seconds` | 2 seconds | Timeout for an individual request or TCP connection attempt. |
-| `max_consecutive_failures` | 2 | Failed checks required before the service becomes unhealthy. |
+| `check_interval_seconds` | 9 seconds | Target interval between monitoring cycles. |
+| `timeout_seconds` | 2 seconds | Timeout for an individual HTTP request or TCP connection attempt. |
+| `max_consecutive_failures` | 2 | Failed checks required before a service becomes unhealthy. |
 
-These values represent the current experimental configuration. They are not universal production defaults.
+These values represent the current experimental configuration. They are not universal production defaults. The 9-second interval was selected to give the configured two-failure policy margin under the current 30-second never-ready detection target.
 
 ---
 
 ## 7. Logging and Observability
 
-The monitor produces structured JSON Lines logs.
-
-Each line represents one independent JSON event.
+The monitor produces structured JSON Lines logs. Each line is an independent JSON event.
 
 ### Main event types
 
 | Event | Purpose |
 |---|---|
-| `monitor_started` | Records monitor startup and configured services. |
-| `service_check` | Records individual monitoring results. |
+| `monitor_started` | Records monitor startup, service names, interval, timeout, and per-service startup grace configuration. |
+| `service_check` | Records an individual result, status, latency, failure count, startup timing, and readiness history. |
+| `starting` | Records entry into the startup state. |
 | `degraded` | Records entry into the degraded state. |
 | `unhealthy` | Records entry into the unhealthy state. |
 | `recovered` | Records recovery to a healthy state. |
 | `monitor_stopped` | Records graceful shutdown. |
 
-The `suspect` state is recorded in the `service_check` event. It is not emitted as a separate state-transition event in the current implementation.
+The `suspect` state is recorded in a `service_check` event; it is not emitted as a separate transition event in the current implementation.
 
-### Example monitoring event
+### Additional timing and state fields
 
-```json
-{
-  "consecutive_failures": 0,
-  "detail": "HTTP 200; expected 200",
-  "event": "service_check",
-  "latency_ms": 9.2,
-  "service": "web",
-  "status": "healthy",
-  "timestamp": "2026-11-28T19:21:57+00:00"
-}
-```
+A `service_check` record can include:
+
+| Field | Meaning |
+|---|---|
+| `check_started_at` | UTC timestamp when the probe was dispatched. |
+| `seconds_since_monitor_start` | Elapsed monotonic time from monitor startup to probe dispatch. |
+| `startup_grace_seconds` | Configured grace period for that service. |
+| `startup_elapsed_seconds` | Time since the service's first probe. |
+| `ever_healthy` | Whether the service has ever passed a successful check. |
+| `failure_elapsed_seconds` | Time since the first failed probe in the current failure episode, when present. |
+| `consecutive_failures` | Current consecutive-failure count. |
+| `status` | Evaluated service state. |
 
 ### Log destinations
 
-The monitor writes events to two locations:
+The monitor writes events to:
 
-1. Standard output, which can be accessed through Docker logs.
-2. A persistent host-mounted JSONL file.
+1. Standard output, accessible through Docker logs.
+2. A host-mounted JSONL file at `logs/monitor.jsonl`.
 
-Log file:
-
-```text
-logs/monitor.jsonl
-```
-
-The file is opened in append mode and flushed after each event.
+The log file is opened in append mode and flushed after each event. Repeated experiments can therefore append to the same file; use timestamps or a separate copied evidence file to distinguish runs.
 
 ### Useful log commands
 
@@ -509,10 +494,10 @@ Inspect the JSONL file:
 tail -n 20 logs/monitor.jsonl
 ```
 
-Filter events for Nginx:
+Filter events for slowweb:
 
 ```bash
-grep '"service": "web"' logs/monitor.jsonl | tail -n 20
+grep '"service": "slowweb"' logs/monitor.jsonl | tail -n 20
 ```
 
 Find unhealthy transitions:
@@ -547,20 +532,18 @@ The Dockerfile:
 
 ### Container resource limits
 
-The monitor container has the following configured limits:
+The monitor container has these configured limits:
 
 | Resource | Limit |
 |---|---:|
 | Memory | 128 MiB |
 | CPU | 0.50 CPU |
-| Runtime user | 10001:10001 |
+| Runtime user | `10001:10001` |
 | Restart policy | `unless-stopped` |
 
-These values are configured limits, not measurements of actual consumption.
+These are configured limits, not measurements of actual consumption. Actual CPU and memory use depends on target count, check interval, response time, and the container runtime environment.
 
-Actual CPU and memory consumption depends on the number of targets, monitoring interval, response times, and host environment.
-
-Check resource usage:
+Check resource use:
 
 ```bash
 docker stats --no-stream
@@ -581,17 +564,15 @@ Memory=134217728 NanoCPUs=500000000
 
 ### Docker health check
 
-The monitor updates a heartbeat file after completing a monitoring cycle.
+The monitor updates a heartbeat file after completing a monitoring cycle:
 
 ```text
 /tmp/monitor-heartbeat
 ```
 
-Docker checks whether this heartbeat exists and has been updated within the configured time window.
+Docker uses this heartbeat to evaluate the monitor container's liveness. This is different from the health state that the Python monitor calculates for Nginx, Redis, and slowweb.
 
-This is a monitor-process liveness check. It is not the same as the health state of the monitored services.
-
-A Docker container marked unhealthy by its health check is not automatically restarted by the Compose restart policy alone. The `unless-stopped` policy handles process/container exits; it is not a health-based remediation controller.
+A container marked unhealthy by a Docker health check is not automatically restarted by the Compose restart policy alone. The `unless-stopped` policy handles process/container exits; it is not a health-based remediation controller.
 
 ### Service health versus container health
 
@@ -601,191 +582,266 @@ These are separate concepts:
 - **Monitor container health:** determined by the heartbeat-based Docker health check.
 - **Nginx container health:** determined by its own HTTP health check.
 - **Redis container health:** determined by `redis-cli ping`.
+- **Slowweb container health:** determined by its own `/healthz` HTTP health check and Docker's configured `start_period`.
+
+Docker's `start_period` and the Python monitor's `startup_grace_seconds` are independent mechanisms.
 
 ---
 
-## 9. Slow Dependency Testing
+## 9. Controllable Delayed HTTP Test Server
 
-The project includes a small Python HTTP server:
+The project includes `test_support/delayed_server.py`, a Python HTTP server used to simulate startup and availability scenarios.
 
-```text
-test_support/delayed_server.py
+### Environment variables
+
+| Variable | Default | Purpose |
+|---|---:|---|
+| `PORT` | `8081` | HTTP listening port. |
+| `STARTUP_DELAY_SECONDS` | `0` | Delay before the server reports ready automatically. |
+| `RESPONSE_DELAY_SECONDS` | `1.7` | Delay applied to successful `/slow` responses. |
+| `NEVER_READY` | `false` | When true, the server remains unavailable unless manually overridden through the control endpoint. |
+
+The server validates that delay values are finite and non-negative and that the port is within the valid TCP range.
+
+### Endpoints
+
+| Endpoint | Method | Behaviour |
+|---|---|---|
+| `/healthz` | GET | Returns HTTP 200 when ready, otherwise HTTP 503. |
+| `/slow` | GET | Returns HTTP 200 after the configured response delay when ready; returns HTTP 503 while unavailable. |
+| `/state` | GET | Returns JSON describing readiness, configured delays, elapsed time, and manual override state. |
+| `/control` | POST | Changes the local test server's readiness override. |
+
+The `/control` endpoint accepts a JSON body with one `ready` field:
+
+```json
+{"ready": true}
 ```
 
-It is used to simulate a service that responds slowly.
+forces readiness; `false` forces unavailability; and `null` restores the automatic startup configuration. This unauthenticated control endpoint is intended only for the isolated local test environment. It must not be exposed as a production control interface.
 
-The delay is controlled through the Compose environment variable:
-
-```yaml
-RESPONSE_DELAY_SECONDS: "0.2"
-```
-
-Normal response delay:
-
-```text
-0.2 seconds
-```
-
-The server exposes:
-
-```text
-/slow
-/healthz
-```
-
-The monitor checks `/slow`.
-
-### Experiment A: Slow successful response
-
-Set the response delay to:
-
-```text
-1.7 seconds
-```
-
-The configured latency objective is:
-
-```text
-1,500 ms
-```
-
-The request timeout is:
-
-```text
-2 seconds
-```
-
-Expected behavior:
-
-- The HTTP request succeeds.
-- The response status is 200.
-- Measured latency exceeds 1,500 ms.
-- The monitor classifies the service as degraded.
-- The consecutive-failure counter remains zero.
-
-### Experiment B: Request timeout
-
-Set the response delay to:
-
-```text
-2.5 seconds
-```
-
-The request timeout remains two seconds.
-
-Expected behavior:
-
-- The HTTP request times out.
-- The result is classified as a failed check.
-- The first consecutive failure results in suspect.
-- The second consecutive failure results in unhealthy.
-
-### Experiment C: Recovery
-
-Restore the normal response delay:
-
-```text
-0.2 seconds
-```
-
-Expected behavior:
-
-- The HTTP request succeeds.
-- The failure counter resets.
-- The monitor returns the service to healthy.
-- A recovered event is recorded.
-
-These experiments demonstrate the distinction between availability failures and latency degradation.
+The Compose health check uses `/healthz`. The Python monitor's configured slowweb check uses `/slow`, which also allows response-latency experiments.
 
 ---
 
-## 10. Testing Strategy
+## 10. Validation and Experiment Results
 
-The project uses unit tests and manual container-level experiments.
+Validation is divided into deterministic Python unit tests and Docker-based integration experiments. Timing results below are observations from the recorded local test runs, not guarantees for every host or workload.
 
-### A. Python unit tests
+### A. Python regression tests
 
 Run:
 
 ```bash
+python3 -m py_compile src/health_monitor.py test_support/delayed_server.py tests/test_monitor.py
 python3 -m unittest discover -s tests -v
 ```
 
-The current suite contains nine tests covering:
+The updated suite contains 17 tests. It covers:
 
-| Test area | Behavior |
+| Test area | Behaviour |
 |---|---|
-| Configuration | Loads HTTP and TCP services and thresholds. |
+| Configuration | Loads HTTP and TCP services and their thresholds. |
+| Configuration | Defaults a missing startup grace period to zero. |
+| Configuration | Rejects invalid startup grace values. |
 | Configuration | Rejects unsupported check types. |
 | HTTP | Accepts the expected HTTP status. |
 | TCP | Connects to a listening TCP socket. |
 | TCP | Reports a refused connection. |
+| Startup grace | Keeps failed initial probes in `starting` during the grace period. |
+| Startup grace | Begins counting failures after grace expires. |
+| Startup grace | Validates never-ready detection timing with a deterministic clock. |
+| Startup readiness | Moves to healthy when a service becomes ready during startup. |
+| Recovery | Resets failures after successful recovery. |
+| Post-recovery failure | Does not reapply initial startup grace after a service has been healthy. |
 | State management | First failure becomes suspect. |
 | State management | Second consecutive failure becomes unhealthy. |
-| Recovery | Successful check after failure triggers recovery. |
+| Recovery | Successful check after failure emits recovery. |
 | Latency | Slow successful response becomes degraded. |
 
-The unit tests use Python's standard library and do not require the Docker Compose environment.
+The deterministic never-ready unit test verifies state-transition timing using an injected monotonic timestamp. The Docker experiment below provides separate runtime evidence.
 
-### B. Container integration experiments
+### B. Docker Compose configuration and baseline
 
-The following scenarios have been tested and documented in `evidence/`:
+Validate the Compose configuration:
 
-1. Baseline service availability.
-2. Nginx service outage and recovery.
-3. Redis connection failure and recovery.
-4. Slow successful HTTP response.
-5. HTTP request timeout.
-6. Recovery after restoring normal response latency.
-7. Monitoring interval comparison.
-8. Resource sampling at different check frequencies.
-9. Controlled monitor process failure and automatic Docker restart.
-
-The recorded timings are observations from manual experiments. They are not guaranteed service-level objectives.
-
-### C. Docker restart experiment
-
-The monitor's `unless-stopped` restart policy was tested using a temporary Compose override.
-
-The test process waited five seconds and exited with status code 42.
-
-Docker inspection reported:
-
-```text
-RestartPolicy=unless-stopped
-RestartCount=1
+```bash
+docker compose config -q
 ```
 
-This demonstrated that Docker restarted the exited process.
+Build and start the stack:
 
-The original monitor configuration was then restored. The monitor returned to healthy, and its host-mounted log file remained available.
-
-The experiment is documented in:
-
-```text
-evidence/monitor-restart-results.md
+```bash
+docker compose up -d --build
 ```
 
-### D. Continuous integration
+Inspect container status:
 
-The repository includes:
+```bash
+docker compose ps
+```
+
+The monitor dependencies use `condition: service_started`, so the monitor can start without waiting for the dependencies to become healthy. Initial probe start timestamps in the observed run were recorded at approximately 0.0 seconds after monitor startup, within the 5-second target.
+
+### C. Delayed startup experiment
+
+Configure slowweb with a 15-second startup delay while keeping the never-ready flag false:
+
+```bash
+SLOWWEB_STARTUP_DELAY_SECONDS=15 SLOWWEB_NEVER_READY=false \
+  docker compose up -d --force-recreate slowweb monitor
+```
+
+Inspect monitor records after the delay:
+
+```bash
+sleep 22
+docker compose logs --no-color --since=1m monitor \
+  | grep '"service": "slowweb"'
+```
+
+Observed run:
+
+| Time since monitor start | Response | Monitor state |
+|---:|---|---|
+| 0 seconds | HTTP 503 | `starting` |
+| 10 seconds | HTTP 503 | `starting` |
+| 20 seconds | HTTP 200 | `healthy` |
+
+The two failed initial probes did not increment the consecutive-failure counter and did not produce a false `unhealthy` transition. The service became healthy after its configured startup delay. The observation reflects a 10-second check cadence during that particular run; the final configured cadence is 9 seconds.
+
+### D. Permanently unavailable service experiment
+
+Configure slowweb to remain unavailable:
+
+```bash
+SLOWWEB_STARTUP_DELAY_SECONDS=0 SLOWWEB_NEVER_READY=true \
+  docker compose up -d --force-recreate slowweb monitor
+```
+
+After the monitor has started, inspect its records:
+
+```bash
+sleep 32
+docker compose logs --no-color --since=40s monitor \
+  | grep '"service": "slowweb"'
+```
+
+With the final 9-second monitoring interval and two-failure threshold, the observed run was:
+
+| Time since first failed probe | Monitor state | Consecutive failures |
+|---:|---|---:|
+| 0 seconds | `starting` | 0 |
+| 9 seconds | `starting` | 0 |
+| 18 seconds | `suspect` | 1 |
+| 27 seconds | `unhealthy` | 2 |
+
+The monitor emitted an `unhealthy` transition at 27.0 seconds after the first failed probe, within the 30-second target.
+
+### E. Recovery experiment
+
+Force the test service to become ready without restarting the monitor:
+
+```bash
+docker compose exec -T monitor python -c 'import urllib.request; req=urllib.request.Request("http://slowweb:8081/control", data=b"{\"ready\":true}", headers={"Content-Type":"application/json"}, method="POST"); print(urllib.request.urlopen(req, timeout=3).read().decode())'
+```
+
+Inspect the monitor log:
+
+```bash
+sleep 11
+docker compose logs --no-color --since=30s monitor \
+  | grep -E '"service": "slowweb"|"event": "recovered"'
+```
+
+Observed behaviour:
+
+- The endpoint returned HTTP 200.
+- The state changed to `healthy`.
+- The consecutive-failure counter reset to zero.
+- The monitor emitted a `recovered` event.
+- `ever_healthy` remained true.
+
+### F. Failure after recovery
+
+Force the test service to become unavailable again:
+
+```bash
+docker compose exec -T monitor python -c 'import urllib.request; req=urllib.request.Request("http://slowweb:8081/control", data=b"{\"ready\":false}", headers={"Content-Type":"application/json"}, method="POST"); print(urllib.request.urlopen(req, timeout=3).read().decode())'
+```
+
+Inspect the next probes:
+
+```bash
+sleep 12
+docker compose logs --no-color --since=25s monitor \
+  | grep -E '"service": "slowweb"|"event": "unhealthy"'
+```
+
+Observed behaviour:
+
+| Time from first post-recovery failed probe | State | Consecutive failures |
+|---:|---|---:|
+| 0 seconds | `suspect` | 1 |
+| 9.01 seconds | `unhealthy` | 2 |
+
+The monitor did not reapply the initial 15-second startup grace period after recovery.
+
+### G. Restore normal test environment
+
+Restore automatic readiness for slowweb:
+
+```bash
+SLOWWEB_STARTUP_DELAY_SECONDS=0 SLOWWEB_NEVER_READY=false \
+  docker compose up -d --force-recreate slowweb
+```
+
+After the next checks, verify the service is healthy:
+
+```bash
+sleep 10
+docker compose ps
+```
+
+The observed run emitted a `recovered` event and subsequent HTTP 200 checks for slowweb.
+
+### H. Validation summary
+
+The December 7, 2026 local validation run produced these results:
+
+| Validation | Observed result | Outcome |
+|---|---:|---|
+| Python regression suite | 17 tests | Passed |
+| Python syntax compilation | All three updated Python files | Passed |
+| Docker Compose configuration | `docker compose config -q` | Passed |
+| Initial probe dispatch | 0.0 seconds after monitor start in the observed run | Within 5-second target |
+| Delayed startup | HTTP 503 probes remained `starting`; later HTTP 200 became healthy | Passed |
+| Never-ready detection | 27.0 seconds from first failed probe | Within 30-second target |
+| Recovery | Healthy state, failure count reset, `recovered` event | Passed |
+| Post-recovery failure | Unhealthy after 9.01 seconds | Passed |
+| Restored environment | All four containers reported healthy | Passed |
+
+These results describe the observed local run. Re-run the experiments in the target environment before relying on the measurements for a separate deployment or release.
+
+---
+
+## 11. Continuous Integration
+
+The repository includes a GitHub Actions workflow at:
 
 ```text
 .github/workflows/tests.yml
 ```
 
-The GitHub Actions workflow runs the Python unit tests on pushes and pull requests using Python 3.12.
-
-The current workflow does not build the Docker image or run the Compose failure experiments.
+The workflow runs the Python unit tests on pushes and pull requests using Python 3.12. The current workflow runs the unit-test suite; it does not build the Docker image or execute the full Compose integration experiments.
 
 ---
 
-## 11. Running the Project Locally
+## 12. Running the Project Locally
 
 ### Requirements
 
-- Docker Desktop.
-- Docker Compose.
+- Docker Desktop with Docker Compose.
 - Python 3.12 or a compatible Python 3 version for local unit tests.
 - Git.
 
@@ -796,7 +852,7 @@ git clone <repository-url>
 cd server-health-check
 ```
 
-### Step 2: Validate Docker Compose configuration
+### Step 2: Validate Compose configuration
 
 ```bash
 docker compose config -q
@@ -818,10 +874,10 @@ Expected services:
 
 | Service | Expected status |
 |---|---|
-| monitor | Up, healthy |
-| web | Up, healthy |
-| redis | Up, healthy |
-| slowweb | Up |
+| `monitor` | Up, healthy |
+| `web` | Up, healthy |
+| `redis` | Up, healthy |
+| `slowweb` | Up, healthy after its configured startup period |
 
 ### Step 5: Test the Nginx endpoint
 
@@ -831,29 +887,25 @@ From the host machine:
 curl -I http://localhost:8080
 ```
 
-Expected response:
+Expected response includes:
 
 ```text
 HTTP/1.1 200 OK
 ```
 
-The monitor uses Compose service names such as `web`, `redis`, and `slowweb` for internal communication. Do not replace these with `localhost`, because inside the monitor container, `localhost` refers to the monitor container itself.
+The monitor uses Compose service names such as `web`, `redis`, and `slowweb` for internal communication. Do not replace these with `localhost`; inside the monitor container, `localhost` refers to the monitor container itself.
 
 ### Step 6: Inspect monitoring logs
 
 ```bash
 docker compose logs --tail=50 monitor
-```
-
-Inspect the persistent JSONL log:
-
-```bash
 tail -n 20 logs/monitor.jsonl
 ```
 
 ### Step 7: Run unit tests
 
 ```bash
+python3 -m py_compile src/health_monitor.py test_support/delayed_server.py tests/test_monitor.py
 python3 -m unittest discover -s tests -v
 ```
 
@@ -869,60 +921,33 @@ docker stats --no-stream
 docker compose down
 ```
 
-This stops and removes the Compose containers and default network.
-
-The host-mounted `logs/` directory remains on disk.
+This stops and removes the Compose containers and default network. The host-mounted `logs/` directory remains on disk.
 
 ---
 
-## 12. Repository Structure
+## 13. Repository Structure
 
 ```text
 server-health-check/
-│
 ├── .github/
 │   └── workflows/
 │       └── tests.yml
-│
 ├── config/
 │   ├── service.txt
 │   ├── services.json
 │   ├── thresholds.json
 │   └── thresholds.txt
-│
 ├── evidence/
-│   ├── compose-before-slow-test.yaml
-│   ├── detection-10s.txt
-│   ├── detection-1s.txt
-│   ├── detection-1s-results.md
-│   ├── detection-comparison.md
-│   ├── failure-test-results.md
-│   ├── frequency-comparison.md
-│   ├── high-frequency-results.md
-│   ├── monitor-restart-results.md
-│   ├── repeatability-1s-results.md
-│   ├── repeatability-10s-results.md
-│   ├── resource-baseline.md
-│   ├── resource-baseline-samples.csv
-│   ├── resource-controlled-baseline.csv
-│   ├── resource-high-frequency-samples.csv
-│   ├── slow-response-results.md
-│   ├── slow-response-timeout-results.md
-│   └── slow-response-recovery-results.md
-│
+│   └── experiment logs, measurements, and validation reports
 ├── logs/
 │   └── .gitkeep
-│
 ├── src/
 │   ├── __init__.py
 │   └── health_monitor.py
-│
 ├── test_support/
 │   └── delayed_server.py
-│
 ├── tests/
 │   └── test_monitor.py
-│
 ├── .dockerignore
 ├── .gitignore
 ├── Dockerfile
@@ -934,104 +959,90 @@ server-health-check/
 └── README.md
 ```
 
-Runtime-generated JSONL logs are excluded from Git. The `.gitkeep` file preserves the logs directory.
+Runtime-generated JSONL logs are excluded from Git by the project configuration; the `.gitkeep` file preserves the logs directory. Local IDE metadata and virtual environments are development-environment files and should not be included in a clean source deliverable.
 
 ---
 
-## 13. Key Engineering Decisions
+## 14. Key Engineering Decisions
 
 ### Why HTTP and TCP checks?
 
-HTTP checks verify that an endpoint returns the configured status. TCP checks verify that a connection can be established to a host and port.
-
-These two methods cover common service interfaces without adding external Python dependencies.
+HTTP checks verify that an endpoint returns the configured status. TCP checks verify that a connection can be established to a host and port. These two methods cover common service interfaces without adding external Python dependencies.
 
 A successful TCP connection does not prove that the application protocol or service functionality is working correctly.
 
-### Why consecutive failure thresholds?
+### Why per-service startup grace periods?
 
-A single failed request can be transient.
+Services do not necessarily become ready at the same time as their containers start. A configurable grace period prevents temporary initial failures from being classified as an outage before the service has had a reasonable opportunity to become ready.
 
-The monitor therefore uses a configurable number of consecutive failures before declaring a service unhealthy.
+The grace period is per service because different dependencies can have different startup characteristics. It is applied only until the service has first become healthy.
 
-This reduces sensitivity to isolated failures, but it increases the time required to detect a sustained outage.
+### Why track whether a service has ever been healthy?
+
+Initial startup failure and failure after successful operation are different situations. The `ever_healthy` flag allows the monitor to apply startup grace only to initial readiness. Once a service has been healthy, subsequent failures are evaluated using the ordinary failure threshold.
+
+### Why consecutive-failure thresholds?
+
+A single failed request can be transient. The monitor therefore uses a configurable number of consecutive failures before declaring a service unhealthy. This reduces sensitivity to isolated failures, while the selected check interval and threshold determine the resulting detection time.
+
+### Why concurrent monitoring?
+
+Dispatching checks concurrently prevents a slow or timing-out service from delaying the start of checks for later services in the configuration. Results are still evaluated and logged per service. The worker count is bounded by the number of configured services.
 
 ### Why a degraded state?
 
-Availability and performance are different measurements.
-
-A service can return a successful response while responding too slowly.
-
-The degraded state records this situation separately from an unavailable service.
-
-### Why sequential monitoring?
-
-The implementation currently performs health checks sequentially.
-
-This keeps execution order predictable and simplifies state management.
-
-However, a slow or timing-out service delays checks of services later in the configuration. This approach may not be suitable for a large number of services or strict detection-time requirements.
+Availability and performance are different measurements. A service can return a successful response while responding too slowly. The degraded state records this separately from an unavailable service.
 
 ### Why JSON Lines?
 
-JSONL allows each monitoring result to be stored as an independent structured record.
-
-It is append-friendly, easy to inspect using command-line tools, and can be processed by external log systems.
-
-The current implementation does not yet include centralized log collection or retention management.
+JSONL allows each monitoring result to be stored as an independent structured record. It is append-friendly, easy to inspect using command-line tools, and can be processed by external log systems.
 
 ### Why Docker resource limits?
 
-The monitor runs under explicit CPU and memory constraints.
-
-This makes it possible to observe its resource consumption and compare behavior under different monitoring intervals.
-
-The limits also prevent the monitor from having unrestricted access to host resources within the configured container runtime constraints.
+The monitor runs under explicit CPU and memory constraints. This permits resource consumption to be observed under the configured workload and reduces the risk of unrestricted resource use in the container environment.
 
 ---
 
-## 14. Current Limitations
+## 15. Current Limitations
 
-The current implementation has a deliberately limited scope.
+The current implementation has a deliberately limited scope:
 
-- Health checks are sequential, not concurrent.
-- Only HTTP status and TCP connection establishment are checked.
-- HTTP response bodies are not validated.
-- Redis commands and authentication are not tested.
-- Database queries and application-level transactions are not tested.
-- TLS certificate details are not separately evaluated.
-- Per-service state is stored in memory and resets when the monitor restarts.
+- HTTP checks validate the expected status code; they do not validate response-body contents.
+- TCP checks validate connection establishment; they do not execute application-level commands or transactions.
+- Per-service state is held in memory and resets when the monitor restarts.
 - There is no email, Slack, PagerDuty, or other alert delivery.
 - There is no Prometheus metrics endpoint or Grafana dashboard.
-- JSONL log rotation and retention are not implemented.
+- JSONL log rotation, retention management, and centralized log collection are not implemented.
+- The `/control` endpoint on the delayed test server is unauthenticated and is intended only for an isolated local test environment.
 - The Compose environment is a local test setup, not a cloud deployment.
-- The CI workflow runs unit tests but does not run the full container failure experiments.
+- The GitHub Actions workflow runs unit tests but does not build the Docker image or run the full container failure experiments.
 - The original Bash host checker is separate from the Python monitor and is not covered by the Python unit-test suite.
+- Runtime timing can vary with host scheduling, container resource availability, endpoint response time, and network conditions.
 
 ---
 
-## 15. Future Improvements
+## 16. Future Improvements
 
-Potential improvements should be driven by actual operational requirements and measured limitations.
+Potential improvements should be driven by operational requirements and measured limitations.
 
 | Area | Possible improvement |
 |---|---|
-| Monitoring performance | Add concurrent health checks and compare against the sequential baseline. |
-| Configuration | Expand validation and boundary-case test coverage. |
-| Testing | Automate Docker Compose failure and recovery scenarios. |
+| Monitoring scalability | Add configurable worker limits and evaluate behaviour with larger service inventories. |
+| Configuration | Expand boundary-case validation and configuration reload support. |
+| Testing | Automate Docker Compose failure and recovery scenarios in CI. |
 | Observability | Expose metrics in a Prometheus-compatible format. |
 | Visualization | Build Grafana dashboards for service health and response latency. |
 | Alerting | Add notification delivery for sustained service failures. |
 | Logging | Implement log rotation and retention policies. |
-| Security | Add container image scanning and tighter network permissions. |
+| Security | Restrict test-control endpoints and add container image scanning. |
 | Deployment | Deploy the monitoring stack to a cloud environment. |
-| Reliability | Evaluate behavior with a larger service inventory and controlled load. |
+| Reliability | Evaluate behaviour under load and during monitor restarts. |
 
 These are potential future directions, not capabilities currently implemented.
 
 ---
 
-## 16. Quick Command Reference
+## 17. Quick Command Reference
 
 ```bash
 # Validate Compose configuration
@@ -1039,6 +1050,9 @@ docker compose config -q
 
 # Build and start the environment
 docker compose up --build -d
+
+# Rebuild and recreate containers after source/configuration changes
+docker compose up -d --build --force-recreate
 
 # Check running containers
 docker compose ps
@@ -1048,6 +1062,9 @@ docker compose logs -f monitor
 
 # Inspect persistent monitoring output
 tail -f logs/monitor.jsonl
+
+# Run Python syntax checks
+python3 -m py_compile src/health_monitor.py test_support/delayed_server.py tests/test_monitor.py
 
 # Run Python unit tests
 python3 -m unittest discover -s tests -v
@@ -1063,10 +1080,6 @@ docker compose down
 
 ## Project Summary
 
-Server Health Check is a practical infrastructure-monitoring project that explores service availability, response latency, failure detection, and recovery behavior.
+Server Health Check combines a legacy Linux Bash checker with a Python-based Docker Compose monitoring implementation. The container monitor performs concurrent HTTP and TCP checks, evaluates response latency, applies configurable per-service startup grace periods, tracks initial readiness, detects sustained failures, and records recovery and subsequent failure transitions.
 
-It combines a legacy Linux Bash checker with a newer Python-based container monitoring implementation.
-
-The container implementation uses HTTP and TCP checks, configurable monitoring thresholds, consecutive-failure tracking, structured JSONL logging, Docker resource limits, and a repeatable Docker Compose test environment.
-
-The project emphasizes understanding how monitoring systems behave when services become unavailable, respond slowly, exceed configured timeouts, and recover from failures.
+The implementation is supported by Python regression tests and Docker-based experiments covering initial check timing, delayed startup, permanently unavailable services, recovery, and failure after recovery. The project emphasizes measurable service-health behaviour in a controlled local environment while documenting the limits of its current checks and deployment scope.
