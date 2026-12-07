@@ -7,7 +7,11 @@
       "url": "http://web:80/",
       "expected_status": 200,
       "max_latency_ms": 1500,
+<<<<<<< HEAD
       "startup_grace_seconds": 15
+=======
+      "startup_grace_seconds": 5
+>>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
     },
     {
       "name": "redis",
@@ -15,7 +19,11 @@
       "host": "redis",
       "port": 6379,
       "max_latency_ms": 500,
+<<<<<<< HEAD
       "startup_grace_seconds": 15
+=======
+      "startup_grace_seconds": 5
+>>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
     },
     {
       "name": "slowweb",

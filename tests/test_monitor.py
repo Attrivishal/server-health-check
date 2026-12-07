@@ -4,6 +4,7 @@ import socket
 import tempfile
 import threading
 import unittest
+
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from src.health_monitor import (
 
 class ConfigurationTests(unittest.TestCase):
 
+<<<<<<< HEAD
     def setUp(self):
         self.thresholds_data = {
             "check_interval_seconds": 10,
@@ -47,6 +49,15 @@ class ConfigurationTests(unittest.TestCase):
     def test_loads_http_and_tcp_services_and_thresholds(self):
         with tempfile.TemporaryDirectory() as directory:
             services_data = {
+=======
+    def test_loads_http_and_tcp_services_and_thresholds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            services = root / "services.json"
+            thresholds = root / "thresholds.json"
+
+            services.write_text(json.dumps({
+>>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
                 "services": [
                     {
                         "name": "web",
@@ -62,6 +73,7 @@ class ConfigurationTests(unittest.TestCase):
                         "host": "cache",
                         "port": 6379,
                         "max_latency_ms": 300,
+<<<<<<< HEAD
                         "startup_grace_seconds": 10,
                     },
                 ]
@@ -120,10 +132,39 @@ class ConfigurationTests(unittest.TestCase):
             self.assertEqual(
                 services[0].startup_grace_seconds,
                 0,
+=======
+                    },
+                ]
+            }), encoding="utf-8")
+
+            thresholds.write_text(json.dumps({
+                "check_interval_seconds": 10,
+                "timeout_seconds": 2,
+                "max_consecutive_failures": 2,
+            }), encoding="utf-8")
+
+            loaded_services, loaded_thresholds = load_configuration(
+                services, thresholds
+            )
+
+            self.assertEqual(
+                [service.name for service in loaded_services],
+                ["web", "cache"],
+            )
+            self.assertEqual(
+                loaded_thresholds.max_consecutive_failures, 2
+            )
+            self.assertEqual(
+                loaded_services[0].startup_grace_seconds, 15
+            )
+            self.assertEqual(
+                loaded_services[1].startup_grace_seconds, 0
+>>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
             )
 
     def test_rejects_unsupported_check_type(self):
         with tempfile.TemporaryDirectory() as directory:
+<<<<<<< HEAD
             services_data = {
                 "services": [
                     {
@@ -184,6 +225,25 @@ class ConfigurationTests(unittest.TestCase):
                             services_path,
                             thresholds_path,
                         )
+=======
+            root = Path(directory)
+            services = root / "services.json"
+            thresholds = root / "thresholds.json"
+
+            services.write_text(
+                json.dumps({
+                    "services": [
+                        {"name": "db", "type": "sql"}
+                    ]
+                }),
+                encoding="utf-8",
+            )
+
+            thresholds.write_text("{}", encoding="utf-8")
+
+            with self.assertRaisesRegex(ValueError, "unsupported type"):
+                load_configuration(services, thresholds)
+>>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
 
 
 class StateTransitionTests(unittest.TestCase):
@@ -196,6 +256,17 @@ class StateTransitionTests(unittest.TestCase):
             url="http://web/",
         )
 
+<<<<<<< HEAD
+=======
+        self.startup_service = Service(
+            "slowweb",
+            "http",
+            1500,
+            url="http://slowweb:8081/",
+            startup_grace_seconds=15,
+        )
+
+>>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
         self.thresholds = Thresholds(10, 2, 2)
 
     def test_first_failure_is_suspect_not_unhealthy(self):
@@ -207,6 +278,7 @@ class StateTransitionTests(unittest.TestCase):
         )
 
         self.assertEqual(state.status, "suspect")
+        self.assertEqual(state.consecutive_failures, 1)
         self.assertIsNone(event)
 
     def test_second_consecutive_failure_transitions_to_unhealthy(self):
@@ -223,12 +295,17 @@ class StateTransitionTests(unittest.TestCase):
         )
 
         self.assertEqual(state.status, "unhealthy")
+        self.assertEqual(state.consecutive_failures, 2)
         self.assertEqual(event, "unhealthy")
 
     def test_healthy_result_after_failure_transitions_to_recovered(self):
         initial = ServiceState(
             status="unhealthy",
             consecutive_failures=3,
+<<<<<<< HEAD
+=======
+            ever_healthy=True,
+>>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
         )
 
         state, event = evaluate_result(
@@ -241,7 +318,10 @@ class StateTransitionTests(unittest.TestCase):
         self.assertEqual(state.status, "healthy")
         self.assertEqual(state.consecutive_failures, 0)
         self.assertTrue(state.ever_healthy)
+<<<<<<< HEAD
         self.assertIsNone(state.first_failure_at)
+=======
+>>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
         self.assertEqual(event, "recovered")
 
     def test_slow_success_is_degraded(self):
@@ -254,6 +334,165 @@ class StateTransitionTests(unittest.TestCase):
 
         self.assertEqual(state.status, "degraded")
         self.assertEqual(event, "degraded")
+        self.assertTrue(state.ever_healthy)
+
+    def test_startup_failures_are_suppressed_during_grace(self):
+        state, event = evaluate_result(
+            ServiceState(),
+            CheckResult(False, 20, "connection refused"),
+            self.startup_service,
+            self.thresholds,
+            now_monotonic=100,
+        )
+
+        self.assertEqual(state.status, "starting")
+        self.assertEqual(state.consecutive_failures, 0)
+        self.assertEqual(event, "starting")
+
+        state, event = evaluate_result(
+            state,
+            CheckResult(False, 20, "connection refused"),
+            self.startup_service,
+            self.thresholds,
+            now_monotonic=110,
+        )
+
+        self.assertEqual(state.status, "starting")
+        self.assertEqual(state.consecutive_failures, 0)
+        self.assertIsNone(event)
+
+    def test_never_ready_service_eventually_becomes_unhealthy(self):
+        state, _ = evaluate_result(
+            ServiceState(),
+            CheckResult(False, 20, "connection refused"),
+            self.startup_service,
+            self.thresholds,
+            now_monotonic=100,
+        )
+
+        state, _ = evaluate_result(
+            state,
+            CheckResult(False, 20, "connection refused"),
+            self.startup_service,
+            self.thresholds,
+            now_monotonic=116,
+        )
+
+        self.assertEqual(state.status, "suspect")
+
+        state, event = evaluate_result(
+            state,
+            CheckResult(False, 20, "connection refused"),
+            self.startup_service,
+            self.thresholds,
+            now_monotonic=126,
+        )
+
+        self.assertEqual(state.status, "unhealthy")
+        self.assertEqual(event, "unhealthy")
+
+    def test_first_success_ends_startup_grace_period(self):
+        state, event = evaluate_result(
+            ServiceState(),
+            CheckResult(True, 200, "HTTP 200"),
+            self.startup_service,
+            self.thresholds,
+            now_monotonic=100,
+        )
+
+        self.assertEqual(state.status, "healthy")
+        self.assertTrue(state.ever_healthy)
+        self.assertEqual(event, "ready")
+
+        state, event = evaluate_result(
+            state,
+            CheckResult(False, 20, "connection refused"),
+            self.startup_service,
+            self.thresholds,
+            now_monotonic=101,
+        )
+
+        self.assertEqual(state.status, "suspect")
+        self.assertEqual(state.consecutive_failures, 1)
+        self.assertIsNone(event)
+
+    def test_recovery_does_not_rearm_startup_grace(self):
+        state, _ = evaluate_result(
+            ServiceState(),
+            CheckResult(False, 20, "connection refused"),
+            self.startup_service,
+            self.thresholds,
+            now_monotonic=100,
+        )
+
+        state, _ = evaluate_result(
+            state,
+            CheckResult(False, 20, "connection refused"),
+            self.startup_service,
+            self.thresholds,
+            now_monotonic=116,
+        )
+
+        state, event = evaluate_result(
+            state,
+            CheckResult(False, 20, "connection refused"),
+            self.startup_service,
+            self.thresholds,
+            now_monotonic=126,
+        )
+
+        self.assertEqual(state.status, "unhealthy")
+        self.assertEqual(event, "unhealthy")
+
+        # First successful check must be classified as ready.
+        state, event = evaluate_result(
+            state,
+            CheckResult(True, 200, "HTTP 200"),
+            self.startup_service,
+            self.thresholds,
+            now_monotonic=127,
+        )
+
+        self.assertEqual(state.status, "healthy")
+        self.assertTrue(state.ever_healthy)
+        self.assertEqual(event, "ready")
+
+        # A subsequent outage must not receive startup grace.
+        state, event = evaluate_result(
+            state,
+            CheckResult(False, 20, "connection refused"),
+            self.startup_service,
+            self.thresholds,
+            now_monotonic=128,
+        )
+
+        self.assertEqual(state.status, "suspect")
+        self.assertEqual(state.consecutive_failures, 1)
+        self.assertIsNone(event)
+
+        # Second failure must trigger an unhealthy transition.
+        state, event = evaluate_result(
+            state,
+            CheckResult(False, 20, "connection refused"),
+            self.startup_service,
+            self.thresholds,
+            now_monotonic=138,
+        )
+
+        self.assertEqual(state.status, "unhealthy")
+        self.assertEqual(event, "unhealthy")
+
+        # Recovery after an actual outage must be classified correctly.
+        state, event = evaluate_result(
+            state,
+            CheckResult(True, 200, "HTTP 200"),
+            self.startup_service,
+            self.thresholds,
+            now_monotonic=139,
+        )
+
+        self.assertEqual(state.status, "healthy")
+        self.assertEqual(event, "recovered")
 
 
 class StartupGraceTests(unittest.TestCase):
@@ -543,6 +782,7 @@ class RecoveryAndSubsequentFailureTests(unittest.TestCase):
 class NetworkCheckTests(unittest.TestCase):
 
     def test_http_check_accepts_expected_status(self):
+
         class Handler(BaseHTTPRequestHandler):
 
             def do_GET(self):
@@ -574,10 +814,14 @@ class NetworkCheckTests(unittest.TestCase):
                 expected_status=200,
             )
 
+<<<<<<< HEAD
             result = check_service(
                 service,
                 timeout_seconds=1,
             )
+=======
+            result = check_service(service, timeout_seconds=1)
+>>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
 
             self.assertTrue(result.ok)
             self.assertIn("HTTP 200", result.detail)
@@ -605,10 +849,14 @@ class NetworkCheckTests(unittest.TestCase):
                 port=listener.getsockname()[1],
             )
 
+<<<<<<< HEAD
             result = check_service(
                 service,
                 timeout_seconds=1,
             )
+=======
+            result = check_service(service, timeout_seconds=1)
+>>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
 
             self.assertTrue(result.ok)
             self.assertIn(
@@ -635,10 +883,14 @@ class NetworkCheckTests(unittest.TestCase):
             port=unused_port,
         )
 
+<<<<<<< HEAD
         result = check_service(
             service,
             timeout_seconds=0.5,
         )
+=======
+        result = check_service(service, timeout_seconds=0.5)
+>>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
 
         self.assertFalse(result.ok)
         self.assertTrue(result.detail)

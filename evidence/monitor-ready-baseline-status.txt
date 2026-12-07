@@ -1,0 +1,5 @@
+NAME                            IMAGE                         COMMAND                  SERVICE   CREATED              STATUS                        PORTS
+server-health-check-monitor-1   server-health-check-monitor   "python /app/health_…"   monitor   About a minute ago   Up About a minute (healthy)   
+server-health-check-redis-1     redis:7-alpine                "docker-entrypoint.s…"   redis     10 minutes ago       Up 10 minutes (healthy)       6379/tcp
+server-health-check-slowweb-1   python:3.12-slim              "python /app/delayed…"   slowweb   8 minutes ago        Up 8 minutes (healthy)        
+server-health-check-web-1       nginx:alpine                  "/docker-entrypoint.…"   web       10 minutes ago       Up 10 minutes (healthy)       0.0.0.0:8080->80/tcp, [::]:8080->80/tcp

@@ -20,3 +20,6 @@ HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
   CMD python -c "from pathlib import Path; import os,time,sys; p=Path(os.getenv('HEARTBEAT_FILE','/tmp/monitor-heartbeat')); sys.exit(0 if p.exists() and time.time()-p.stat().st_mtime < 30 else 1)"
 
 CMD ["python", "/app/health_monitor.py"]
+
+
+
