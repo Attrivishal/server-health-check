@@ -1,67 +1,411 @@
-# Docker Desktop validation scenarios
 
-Run these only after `docker compose up --build -d` succeeds.
+# Docker Compose Testing Scenarios
 
-## 1. Establish a healthy baseline
+This document describes how to validate the Python container health monitor using the local Docker Compose environment.
+
+The scenarios cover baseline availability, independent monitor startup, delayed service readiness, permanently unavailable services, recovery, post-recovery failures, and resource constraints.
+
+## 1. Prerequisites
+
+Requirements:
+
+- Docker Desktop running.
+- Docker Compose available.
+- Python 3.12 or a compatible Python 3 version for local unit tests.
+- Project dependencies and configuration available.
+
+Validate the Compose configuration:
+
+```bash
+docker compose config -q
+```
+
+Build and start the environment:
+
+```bash
+docker compose up -d --build
+```
+
+Inspect the containers:
 
 ```bash
 docker compose ps
-docker compose logs --tail=30 monitor
 ```
 
-Expected: `web` and `redis` are running; monitor records show `healthy` for both. Open `http://localhost:8080` and confirm the Nginx welcome page loads.
+The environment contains four services:
 
-## 2. Test dependency failure and recovery
+| Service | Purpose |
+|---|---|
+| `monitor` | Python health-monitoring application |
+| `web` | Nginx HTTP endpoint |
+| `redis` | Redis TCP endpoint |
+| `slowweb` | Controllable HTTP test server |
+
+## 2. Run Python Regression Tests
+
+Compile the updated Python files:
 
 ```bash
-docker compose stop redis
+python3 -m py_compile \
+  src/health_monitor.py \
+  test_support/delayed_server.py \
+  tests/test_monitor.py
 ```
 
-Wait up to 25 seconds, then inspect:
+Run the complete test suite:
 
 ```bash
-docker compose logs --since=1m monitor
+python3 -m unittest discover -s tests -v
 ```
 
-Expected: Redis first becomes `suspect`, then `unhealthy` after the configured consecutive-failure threshold. Restart it:
+The current regression suite contains 17 tests covering configuration validation, HTTP and TCP checks, startup grace periods, never-ready detection calculations, state transitions, recovery, and post-recovery failures.
+
+Expected result:
+
+```text
+Ran 17 tests
+
+OK
+```
+
+The deterministic timing test uses simulated monotonic timestamps. Runtime timing must also be checked through the Docker experiments below.
+
+## 3. Verify Independent Monitor Startup
+
+The Compose configuration uses:
+
+```yaml
+depends_on:
+  web:
+    condition: service_started
+  redis:
+    condition: service_started
+  slowweb:
+    condition: service_started
+```
+
+This dependency configuration allows the monitor container to start after its dependency containers have started, without waiting for their health checks to pass.
+
+Inspect the configuration:
 
 ```bash
-docker compose start redis
+docker compose config
 ```
 
-Expected: the next successful TCP check changes the state to `healthy` and emits a `recovered` event.
-
-## 3. Test HTTP service failure and recovery
+For runtime verification, stop the monitor and slowweb containers:
 
 ```bash
-docker compose stop web
+docker compose stop monitor slowweb
 ```
 
-Wait up to 25 seconds and inspect monitor logs. Nginx should transition to `suspect` and then `unhealthy`.
-
-Restart it:
+Recreate both with a controlled startup delay:
 
 ```bash
-docker compose start web
+SLOWWEB_STARTUP_DELAY_SECONDS=15 \
+SLOWWEB_NEVER_READY=false \
+docker compose up -d --force-recreate slowweb monitor
 ```
 
-Expected: the monitor reports recovery after it receives the expected HTTP status again.
+Inspect monitor logs:
 
-## 4. Verify configured resource constraints
+```bash
+docker compose logs --no-color --since=1m monitor
+```
+
+Verify that the monitor starts and begins its initial checks while slowweb is still unavailable.
+
+The first check timestamps should be within five seconds of monitor startup.
+
+## 4. Test the 15-Second Startup Grace Period
+
+This experiment verifies that temporary initial failures do not cause a false unhealthy alert.
+
+Configure a 15-second startup delay:
+
+```bash
+SLOWWEB_STARTUP_DELAY_SECONDS=15 \
+SLOWWEB_NEVER_READY=false \
+docker compose up -d --force-recreate slowweb monitor
+```
+
+Wait for the startup period and inspect the records:
+
+```bash
+sleep 22
+
+docker compose logs --no-color --since=1m monitor \
+  | grep '"service": "slowweb"'
+```
+
+Expected behaviour:
+
+| Probe stage | Expected response | Expected monitor state |
+|---|---|---|
+| Initial probe | HTTP 503 | `starting` |
+| During startup grace | HTTP 503 | `starting` |
+| Service becomes ready | HTTP 200 | `healthy` |
+
+Acceptance checks:
+
+- The service's grace period is 15 seconds.
+- Failed probes during the grace period do not increment the consecutive-failure count.
+- No false `unhealthy` transition occurs during startup.
+- The service becomes healthy when it starts responding successfully.
+
+The exact first healthy probe time depends on the monitoring interval and the timing of the service startup.
+
+## 5. Test a Permanently Unavailable Service
+
+This experiment verifies detection of a service that never becomes ready.
+
+Configure slowweb to remain unavailable:
+
+```bash
+SLOWWEB_STARTUP_DELAY_SECONDS=0 \
+SLOWWEB_NEVER_READY=true \
+docker compose up -d --force-recreate slowweb monitor
+```
+
+Wait for the monitoring cycles:
+
+```bash
+sleep 32
+```
+
+Inspect slowweb records:
+
+```bash
+docker compose logs --no-color --since=40s monitor \
+  | grep '"service": "slowweb"'
+```
+
+Current experimental configuration:
+
+```json
+{
+  "check_interval_seconds": 9,
+  "timeout_seconds": 2,
+  "max_consecutive_failures": 2
+}
+```
+
+Expected state sequence:
+
+| Time after first failed probe | Expected state | Consecutive failures |
+|---:|---|---:|
+| 0 seconds | `starting` | 0 |
+| 9 seconds | `starting` | 0 |
+| 18 seconds | `suspect` | 1 |
+| 27 seconds | `unhealthy` | 2 |
+
+Acceptance criterion:
+
+The monitor must detect the never-ready service within 30 seconds of its first failed probe.
+
+Record the actual timestamps and measured detection time. Do not substitute the expected values for observed results.
+
+## 6. Test Service Recovery
+
+After the never-ready experiment, force slowweb to become ready without restarting the monitor.
+
+Execute:
+
+```bash
+docker compose exec -T monitor python -c 'import urllib.request; req=urllib.request.Request("http://slowweb:8081/control", data=b"{\"ready\":true}", headers={"Content-Type":"application/json"}, method="POST"); print(urllib.request.urlopen(req, timeout=3).read().decode())'
+```
+
+Expected response:
+
+```json
+{
+  "manual_override": true,
+  "message": "Service readiness updated",
+  "ready": true
+}
+```
+
+Wait for the next monitoring cycle:
+
+```bash
+sleep 11
+```
+
+Inspect the logs:
+
+```bash
+docker compose logs --no-color --since=30s monitor \
+  | grep -E '"service": "slowweb"|"event": "recovered"'
+```
+
+Expected behaviour:
+
+- Slowweb returns HTTP 200.
+- Its state changes to `healthy`.
+- The consecutive-failure count resets to zero.
+- The `ever_healthy` field becomes true.
+- The monitor emits a `recovered` event.
+- The monitor process does not need to restart.
+
+## 7. Test Failure After Recovery
+
+This experiment verifies that the initial startup grace period is not applied again after the service has already become healthy.
+
+Force slowweb to become unavailable:
+
+```bash
+docker compose exec -T monitor python -c 'import urllib.request; req=urllib.request.Request("http://slowweb:8081/control", data=b"{\"ready\":false}", headers={"Content-Type":"application/json"}, method="POST"); print(urllib.request.urlopen(req, timeout=3).read().decode())'
+```
+
+Wait for two monitoring cycles:
+
+```bash
+sleep 12
+```
+
+Inspect the results:
+
+```bash
+docker compose logs --no-color --since=25s monitor \
+  | grep -E '"service": "slowweb"|"event": "unhealthy"'
+```
+
+Expected behaviour:
+
+| Probe | Expected state |
+|---|---|
+| First failed probe | `suspect` |
+| Second failed probe | `unhealthy` |
+
+Acceptance checks:
+
+- `ever_healthy` remains true.
+- The failure counter starts from the new failure episode.
+- The service does not return to `starting`.
+- The second consecutive failed probe produces an `unhealthy` transition.
+- The detection time is measured from the first failed probe after recovery.
+
+## 8. Restore the Normal Test Environment
+
+Restore automatic readiness and remove the permanent-unavailability setting:
+
+```bash
+SLOWWEB_STARTUP_DELAY_SECONDS=0 \
+SLOWWEB_NEVER_READY=false \
+docker compose up -d --force-recreate slowweb
+```
+
+Wait for the next checks:
+
+```bash
+sleep 10
+```
+
+Verify container status:
+
+```bash
+docker compose ps
+```
+
+Inspect the recovery event:
+
+```bash
+docker compose logs --no-color --since=1m monitor \
+  | grep -E '"service": "slowweb"|"event": "recovered"'
+```
+
+Slowweb should return to healthy operation and subsequent checks should report HTTP 200.
+
+## 9. Verify Resource Constraints
+
+Inspect the monitor container's configured resource limits:
 
 ```bash
 CONTAINER_ID=$(docker compose ps -q monitor)
-docker inspect "$CONTAINER_ID" --format 'MemoryBytes={{.HostConfig.Memory}} NanoCPUs={{.HostConfig.NanoCpus}}'
+
+docker inspect "$CONTAINER_ID" \
+  --format 'MemoryBytes={{.HostConfig.Memory}} NanoCPUs={{.HostConfig.NanoCpus}}'
 ```
 
-Expected values for this initial setup: `MemoryBytes=134217728` and `NanoCPUs=500000000`.
+Expected configured values:
 
-Use Docker Desktop's container resource view to observe actual CPU and memory use. Record the observed values; do not infer resource behaviour from configured limits alone.
+```text
+MemoryBytes=134217728 NanoCPUs=500000000
+```
 
-## 5. Clean up
+Inspect current resource consumption:
+
+```bash
+docker stats --no-stream
+```
+
+Configured limits are not measurements of actual resource consumption. Record observed usage separately.
+
+## 10. Inspect Monitoring Evidence
+
+Inspect recent JSONL records:
+
+```bash
+tail -n 30 logs/monitor.jsonl
+```
+
+Inspect records for slowweb:
+
+```bash
+grep '"service": "slowweb"' logs/monitor.jsonl | tail -n 30
+```
+
+Find unhealthy transitions:
+
+```bash
+grep '"event": "unhealthy"' logs/monitor.jsonl
+```
+
+Find recovery transitions:
+
+```bash
+grep '"event": "recovered"' logs/monitor.jsonl
+```
+
+Useful evidence fields include:
+
+- `check_started_at`
+- `seconds_since_monitor_start`
+- `startup_grace_seconds`
+- `startup_elapsed_seconds`
+- `ever_healthy`
+- `failure_elapsed_seconds`
+- `consecutive_failures`
+- `status`
+
+For repeatable experiments, preserve the command used, test configuration, relevant timestamps, and actual observed results in a separate experiment record.
+
+## 11. Clean Up
+
+Stop and remove the Compose containers and default network:
 
 ```bash
 docker compose down
 ```
 
-These are controlled test scenarios. Record timestamps and observed transition times in a separate experiment log before making any detection- or recovery-time claims.
+This command does not remove named Docker volumes.
+
+The host-mounted `logs/` directory remains on disk.
+
+## 12. Validation Record
+
+For each experiment, record:
+
+| Field | Description |
+|---|---|
+| Experiment name | Scenario being tested |
+| Configuration | Relevant environment variables and thresholds |
+| Start time | Time the test began |
+| First failed probe | First unsuccessful service check, where applicable |
+| Detection time | Time between the first failed probe and unhealthy transition |
+| Recovery time | Time between restoring readiness and the recovered event |
+| Final state | Observed service state |
+| Evidence | Relevant log output or saved measurement file |
+
+All reported outcomes must come from actual test observations.
+
+The 30-second detection requirement and other acceptance criteria should be reported as passed only when the corresponding runtime evidence confirms them.
