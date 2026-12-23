@@ -359,25 +359,25 @@ Configured limits are not measurements of actual resource consumption. Record ob
 Inspect recent JSONL records:
 
 ```bash
-tail -n 30 logs/monitor.jsonl
+docker compose exec monitor tail -n 30 /var/log/server-health-check/monitor.jsonl
 ```
 
 Inspect records for slowweb:
 
 ```bash
-grep '"service": "slowweb"' logs/monitor.jsonl | tail -n 30
+docker compose exec monitor sh -c "grep '\"service\": \"slowweb\"' /var/log/server-health-check/monitor.jsonl | tail -n 30"
 ```
 
 Find unhealthy transitions:
 
 ```bash
-grep '"event": "unhealthy"' logs/monitor.jsonl
+docker compose exec monitor sh -c "grep '\"event\": \"unhealthy\"' /var/log/server-health-check/monitor.jsonl"
 ```
 
 Find recovery transitions:
 
 ```bash
-grep '"event": "recovered"' logs/monitor.jsonl
+docker compose exec monitor sh -c "grep '\"event\": \"recovered\"' /var/log/server-health-check/monitor.jsonl"
 ```
 
 Useful evidence fields include:
@@ -402,9 +402,9 @@ Stop and remove the Compose containers and default network:
 docker compose down
 ```
 
-This command does not remove named Docker volumes.
-
-The host-mounted `logs/` directory remains on disk.
+This command does not remove named Docker volumes. Use
+`docker compose down -v` only when removal of `monitor-log` and `monitor-data`
+is intentional.
 
 ## 12. Validation Record
 

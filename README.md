@@ -476,7 +476,8 @@ A `service_check` record can include:
 The monitor writes events to:
 
 1. Standard output, accessible through Docker logs.
-2. A host-mounted JSONL file at `logs/monitor.jsonl`.
+2. A JSONL file in the `monitor-log` named volume at
+   `/var/log/server-health-check/monitor.jsonl`.
 
 The log file is opened in append mode and flushed after each event. Repeated experiments can therefore append to the same file; use timestamps or a separate copied evidence file to distinguish runs.
 
@@ -491,25 +492,25 @@ docker compose logs -f monitor
 Inspect the JSONL file:
 
 ```bash
-tail -n 20 logs/monitor.jsonl
+docker compose exec monitor tail -n 20 /var/log/server-health-check/monitor.jsonl
 ```
 
 Filter events for slowweb:
 
 ```bash
-grep '"service": "slowweb"' logs/monitor.jsonl | tail -n 20
+docker compose exec monitor sh -c "grep '\"service\": \"slowweb\"' /var/log/server-health-check/monitor.jsonl | tail -n 20"
 ```
 
 Find unhealthy transitions:
 
 ```bash
-grep '"event": "unhealthy"' logs/monitor.jsonl
+docker compose exec monitor sh -c "grep '\"event\": \"unhealthy\"' /var/log/server-health-check/monitor.jsonl"
 ```
 
 Find recovery events:
 
 ```bash
-grep '"event": "recovered"' logs/monitor.jsonl
+docker compose exec monitor sh -c "grep '\"event\": \"recovered\"' /var/log/server-health-check/monitor.jsonl"
 ```
 
 The current implementation does not provide log rotation, retention management, or centralized log collection.
@@ -928,7 +929,9 @@ docker stats --no-stream
 docker compose down
 ```
 
-This stops and removes the Compose containers and default network. The host-mounted `logs/` directory remains on disk.
+This stops and removes the Compose containers and default network. The
+`monitor-log` and `monitor-data` named volumes remain unless removed explicitly
+with `docker compose down -v`.
 
 ---
 
@@ -1075,7 +1078,7 @@ docker compose ps
 docker compose logs -f monitor
 
 # Inspect persistent monitoring output
-tail -f logs/monitor.jsonl
+docker compose exec monitor tail -f /var/log/server-health-check/monitor.jsonl
 
 # Run Python syntax checks
 python3 -m py_compile src/health_monitor.py test_support/delayed_server.py tests/test_monitor.py

@@ -56,7 +56,7 @@ services:
       slowweb:
         condition: service_started
     volumes:
-      - ./logs:/var/log/server-health-check
+      - monitor-log:/var/log/server-health-check
       - monitor-data:/var/lib/server-health-check
     environment:
       SERVICES_CONFIG: /app/config/services.json
@@ -76,4 +76,5 @@ services:
     restart: unless-stopped
 
 volumes:
+  monitor-log:
   monitor-data:
