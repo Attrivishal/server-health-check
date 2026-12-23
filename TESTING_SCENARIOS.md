@@ -41,6 +41,17 @@ The environment contains four services:
 | `redis` | Redis TCP endpoint |
 | `slowweb` | Controllable HTTP test server |
 
+The standalone delayed test server defaults test control off
+(`TEST_CONTROL_ENABLED=false`). The repository Compose test stack deliberately
+overrides it to enabled (`TEST_CONTROL_ENABLED=true`) so controlled startup,
+never-ready, recovery, and post-recovery scenarios can be exercised. slowweb
+does not publish a host port. Do not enable test control in production.
+
+Default local ports are: web 8081, metrics 9090, and status 8088. They can be
+overridden with `WEB_HOST_PORT`, `METRICS_HOST_PORT`, and `STATUS_HOST_PORT`.
+The metrics/status endpoints are unauthenticated and should remain on trusted
+local networks.
+
 ## 2. Run Python Regression Tests
 
 Compile the updated Python files:
@@ -58,12 +69,15 @@ Run the complete test suite:
 python3 -m unittest discover -s tests -v
 ```
 
-The current regression suite contains 17 tests covering configuration validation, HTTP and TCP checks, startup grace periods, never-ready detection calculations, state transitions, recovery, and post-recovery failures.
+The current regression suite contains 26 tests covering configuration validation,
+HTTP and TCP checks, startup grace periods, never-ready detection calculations,
+state transitions, recovery, post-recovery failures, metrics, persistence, alerts,
+and heartbeat behavior.
 
 Expected result:
 
 ```text
-Ran 17 tests
+Ran 26 tests
 
 OK
 ```
@@ -368,14 +382,15 @@ grep '"event": "recovered"' logs/monitor.jsonl
 
 Useful evidence fields include:
 
-- `check_started_at`
-- `seconds_since_monitor_start`
-- `startup_grace_seconds`
-- `startup_elapsed_seconds`
-- `ever_healthy`
-- `failure_elapsed_seconds`
-- `consecutive_failures`
+- `timestamp`
+- `event`
+- `service`
 - `status`
+- `latency_ms`
+- `consecutive_failures`
+- `startup_grace_seconds`
+- `ever_healthy`
+- `detail`
 
 For repeatable experiments, preserve the command used, test configuration, relevant timestamps, and actual observed results in a separate experiment record.
 

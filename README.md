@@ -637,7 +637,7 @@ python3 -m py_compile src/health_monitor.py test_support/delayed_server.py tests
 python3 -m unittest discover -s tests -v
 ```
 
-The updated suite contains 17 tests. It covers:
+The suite contains 26 tests. It covers:
 
 | Test area | Behaviour |
 |---|---|
@@ -807,11 +807,12 @@ The observed run emitted a `recovered` event and subsequent HTTP 200 checks for 
 
 ### H. Validation summary
 
-The December 7, 2026 local validation run produced these results:
+The repository has prior recorded local experiments and a final 2026-12-23
+local/container pass from this release-readiness review:
 
 | Validation | Observed result | Outcome |
 |---|---:|---|
-| Python regression suite | 17 tests | Passed |
+| Python regression suite | 26 tests | Passed |
 | Python syntax compilation | All three updated Python files | Passed |
 | Docker Compose configuration | `docker compose config -q` | Passed |
 | Initial probe dispatch | 0.0 seconds after monitor start in the observed run | Within 5-second target |
@@ -821,7 +822,11 @@ The December 7, 2026 local validation run produced these results:
 | Post-recovery failure | Unhealthy after 9.01 seconds | Passed |
 | Restored environment | All four containers reported healthy | Passed |
 
-These results describe the observed local run. Re-run the experiments in the target environment before relying on the measurements for a separate deployment or release.
+The recorded historical measurements are not a substitute for re-running
+scenarios in the target environment. Final runtime startup and endpoint checks
+from this pass observed all four containers healthy and the monitor metrics/status
+endpoints responsive. GitHub Actions execution was not available locally, so
+GitHub-hosted pass status is not claimed.
 
 ---
 
@@ -833,7 +838,9 @@ The repository includes a GitHub Actions workflow at:
 .github/workflows/tests.yml
 ```
 
-The workflow runs the Python unit tests on pushes and pull requests using Python 3.12. The current workflow runs the unit-test suite; it does not build the Docker image or execute the full Compose integration experiments.
+The workflow runs Python unit tests and a Compose smoke build/start check on
+pushes and pull requests using Python 3.12. It was not executed in GitHub Actions
+by this local pass, so GitHub-hosted pass status is not claimed here.
 
 ---
 
@@ -884,7 +891,7 @@ Expected services:
 From the host machine:
 
 ```bash
-curl -I http://localhost:8080
+curl -I http://localhost:8081
 ```
 
 Expected response includes:
@@ -1010,12 +1017,19 @@ The current implementation has a deliberately limited scope:
 - HTTP checks validate the expected status code; they do not validate response-body contents.
 - TCP checks validate connection establishment; they do not execute application-level commands or transactions.
 - Per-service state is held in memory and resets when the monitor restarts.
-- There is no email, Slack, PagerDuty, or other alert delivery.
-- There is no Prometheus metrics endpoint or Grafana dashboard.
+- Alert delivery currently supports one configurable webhook channel with
+  per-service/per-event cooldowns. Email, Slack, and PagerDuty adapters are not
+  included.
+- Prometheus-compatible metrics are available on the dedicated metrics port;
+  Grafana and an external Prometheus deployment are not included.
 - JSONL log rotation, retention management, and centralized log collection are not implemented.
-- The `/control` endpoint on the delayed test server is unauthenticated and is intended only for an isolated local test environment.
+- The `/control` endpoint on the delayed test server is unauthenticated and
+  test-only; the standalone server defaults it disabled, while the Compose test
+  stack enables it intentionally and publishes no slowweb host port.
 - The Compose environment is a local test setup, not a cloud deployment.
-- The GitHub Actions workflow runs unit tests but does not build the Docker image or run the full container failure experiments.
+- The GitHub Actions workflow has unit and Compose smoke jobs, but GitHub-hosted
+  execution was not available for this pass. Docker failure/recovery scenario
+  automation is also separate from the Compose smoke job.
 - The original Bash host checker is separate from the Python monitor and is not covered by the Python unit-test suite.
 - Runtime timing can vary with host scheduling, container resource availability, endpoint response time, and network conditions.
 
@@ -1083,3 +1097,82 @@ docker compose down
 Server Health Check combines a legacy Linux Bash checker with a Python-based Docker Compose monitoring implementation. The container monitor performs concurrent HTTP and TCP checks, evaluates response latency, applies configurable per-service startup grace periods, tracks initial readiness, detects sustained failures, and records recovery and subsequent failure transitions.
 
 The implementation is supported by Python regression tests and Docker-based experiments covering initial check timing, delayed startup, permanently unavailable services, recovery, and failure after recovery. The project emphasizes measurable service-health behaviour in a controlled local environment while documenting the limits of its current checks and deployment scope.
+
+## Foundation observability and local status
+
+The monitor exposes Prometheus-compatible text metrics on a dedicated port
+(default `9090`) and a read-only status page/API on a separate port (default
+`8088`). These ports are intentionally separate from the monitored web service.
+The status API is `http://localhost:8088/api/status`; the minimal page is
+`http://localhost:8088/`.
+
+Metrics include monitor uptime/check cycles, checks by service/status,
+consecutive failures, probe latency, and state transitions. SQLite persists
+check history and transitions at `/var/lib/server-health-check/history.sqlite3`
+inside the monitor container. The Compose `monitor-data` volume survives
+container recreation. History is pruned using `HISTORY_RETENTION_DAYS` (default
+30, maximum 3650).
+
+Set `ALERT_WEBHOOK_URL` to a webhook HTTPS URL to receive structured JSON
+incident/recovery notifications. `ALERT_COOLDOWN_SECONDS` (default 300) limits
+duplicate per-service/per-event deliveries. Secrets must be supplied through
+environment/secret tooling and must not be committed.
+
+## State semantics
+
+Persistent probe statuses are `starting`, `healthy`, `suspect`, `unhealthy`, and
+`degraded`. `starting` suppresses failures during initial startup grace;
+`suspect` means failures are below the sustained-failure threshold; `unhealthy`
+means the threshold was reached; `degraded` means the probe succeeded but latency
+exceeded the configured objective. `ready` and `recovered` are transition events,
+not persistent statuses: `ready` is first successful availability, while
+`recovered` follows a suspect/unhealthy/degraded state. Startup grace is not
+re-enabled after a service has recovered.
+
+## Compose port and endpoint configuration
+
+The monitored Nginx host port defaults to `8081` and can be overridden:
+
+```bash
+WEB_HOST_PORT=18081 docker compose up -d
+```
+
+The slowweb service always listens on container port `8081`; this is independent
+of `WEB_HOST_PORT`. Metrics/status host ports are separately configurable with
+`METRICS_HOST_PORT` and `STATUS_HOST_PORT` (defaults 9090 and 8088). The
+container-side dedicated ports may be changed with `METRICS_PORT` and
+`STATUS_PORT`, but when overridden Compose mappings must use matching values.
+
+The status and metrics listeners are local/container-network endpoints intended
+for a trusted local environment. There is no authentication. Do not publish them
+to an untrusted network. The slowweb `POST /control` endpoint is test-only. The standalone test server
+defaults `TEST_CONTROL_ENABLED=false` outside Compose. The repository Compose
+test stack intentionally sets `TEST_CONTROL_ENABLED=true` for scenario automation;
+slowweb has no published host port in the Compose file. Do not add this endpoint
+or enable test control in production monitor images/deployments.
+
+Webhook delivery is an in-process best-effort hook: there is no durable retry
+queue or redelivery guarantee. Status and metrics listeners are unauthenticated;
+publish or firewall them only in a trusted local/network context.
+
+## Enterprise/scale roadmap
+
+Authentication/authorization, HA, Kubernetes, multi-region probes, centralized
+logging, and secret-manager integration are not implemented as partial enterprise
+features. They require dedicated security and deployment validation and should
+be planned separately.
+
+## AWS: planned later
+
+AWS/us-east-1 is reserved as a future provider target, and Terraform files under
+`infra/aws` are reference/local-validation work only. They are not evidence of
+AWS deployment or cloud readiness. No AWS resource creation, assume-role operation,
+DNS/TLS change, or live AWS URL was performed.
+
+Only planning ranges should be used: Fargate roughly \$10-30/month, RDS
+db.t3.micro roughly \$15-25/month, ALB roughly \$20-25/month plus usage;
+logs, storage, ECR, secrets, and transfer vary. These are not quotes or invoices.
+
+Future AWS deployment would require a verified non-root identity, remote encrypted
+state, explicit approval, and (for public HTTPS) DNS and ACM. Cleanup and rollback
+documentation must be validated before deployment.

@@ -2,3 +2,6 @@ __pycache__/
 *.py[cod]
 logs/*.jsonl
 .vscode/
+.idea/
+.venv/
+infra/**/.terraform/

@@ -1,4 +1,3 @@
-
 #!/usr/bin/env python3
 """Monitor HTTP and TCP services configured for the Compose network."""
 
@@ -7,26 +6,27 @@ from __future__ import annotations
 import json
 import math
 import os
+import base64
+import hmac
 import signal
 import socket
+import sqlite3
 import time
-<<<<<<< HEAD
+import threading
 from concurrent.futures import ThreadPoolExecutor
-=======
-
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+try:
+    import psycopg
+except ImportError:
+    psycopg = None
 
-# ---------------------------------------------------------------------------
-# Data models
-# ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class Service:
@@ -60,1059 +60,766 @@ class ServiceState:
     consecutive_failures: int = 0
     first_check_at: float | None = None
     ever_healthy: bool = False
-<<<<<<< HEAD
     first_failure_at: float | None = None
-=======
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
 
 
-# ---------------------------------------------------------------------------
-# Configuration loading and validation
-# ---------------------------------------------------------------------------
+class Metrics:
+    def __init__(self) -> None:
+        self.started_at = time.monotonic()
+        self.checks: dict[tuple[str, str], int] = {}
+        self.transitions: dict[tuple[str, str], int] = {}
+        self.failures: dict[str, int] = {}
+        self.latencies: dict[str, list[float]] = {}
+        self.last_check: dict[str, float] = {}
+        self.cycles = 0
+        self._lock = threading.Lock()
+
+    def record_check(self, service: str, status: str, failures: int, latency_ms: float) -> None:
+        with self._lock:
+            key = (service, status)
+            self.checks[key] = self.checks.get(key, 0) + 1
+            self.failures[service] = failures
+            self.latencies.setdefault(service, []).append(latency_ms)
+            self.latencies[service] = self.latencies[service][-100:]
+            self.last_check[service] = time.monotonic()
+
+    def record_transition(self, service: str, event: str) -> None:
+        with self._lock:
+            key = (service, event)
+            self.transitions[key] = self.transitions.get(key, 0) + 1
+
+    def record_cycle(self) -> None:
+        with self._lock:
+            self.cycles += 1
+
+    def render(self) -> str:
+        with self._lock:
+            now = time.monotonic()
+            def percentile(samples: list[float], fraction: float) -> float:
+                if not samples:
+                    return 0.0
+                ordered = sorted(samples)
+                rank = max(1, math.ceil(len(ordered) * fraction))
+                index = min(len(ordered) - 1, rank - 1)
+                return ordered[index]
+            lines = [
+                "# HELP monitor_uptime_seconds Monitor process uptime.",
+                "# TYPE monitor_uptime_seconds gauge",
+                f"monitor_uptime_seconds {time.monotonic() - self.started_at:.2f}",
+                "# HELP monitor_check_cycles_total Completed monitor check cycles.",
+                "# TYPE monitor_check_cycles_total counter",
+                f"monitor_check_cycles_total {self.cycles}",
+            ]
+            for (service, status), count in sorted(self.checks.items()):
+                lines.append(f'monitor_checks_total{{service="{service}",status="{status}"}} {count}')
+            for service, count in sorted(self.failures.items()):
+                lines.append(f'monitor_consecutive_failures{{service="{service}"}} {count}')
+            for service, samples in sorted(self.latencies.items()):
+                if samples:
+                    lines.append(f'monitor_probe_latency_ms_avg{{service="{service}"}} {sum(samples) / len(samples):.2f}')
+                    lines.append(f'monitor_probe_latency_ms_p50{{service="{service}"}} {percentile(samples, 0.50):.2f}')
+                    lines.append(f'monitor_probe_latency_ms_p95{{service="{service}"}} {percentile(samples, 0.95):.2f}')
+                    lines.append(f'monitor_probe_latency_ms_p99{{service="{service}"}} {percentile(samples, 0.99):.2f}')
+            for service, checked_at in sorted(self.last_check.items()):
+                lines.append(f'monitor_probe_freshness_seconds{{service="{service}"}} {max(0.0, now - checked_at):.2f}')
+            for (service, event), count in sorted(self.transitions.items()):
+                lines.append(f'monitor_state_transitions_total{{service="{service}",event="{event}"}} {count}')
+        return "\n".join(lines) + "\n"
+
+
+class HistoryStore:
+    def __init__(self, path: Path, retention_days: int = 30) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
+        self.retention_days = retention_days
+        self._lock = threading.Lock()
+        with sqlite3.connect(path) as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS checks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    service TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    latency_ms REAL NOT NULL,
+                    consecutive_failures INTEGER NOT NULL,
+                    detail TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS transitions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    service TEXT NOT NULL,
+                    event TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    detail TEXT NOT NULL
+                );
+                """
+            )
+
+    def record_check(self, service: str, status: str, latency: float, failures: int, detail: str) -> None:
+        with self._lock, sqlite3.connect(self.path) as conn:
+            conn.execute(
+                "INSERT INTO checks(timestamp,service,status,latency_ms,consecutive_failures,detail) VALUES(?,?,?,?,?,?)",
+                (utc_now(), service, status, latency, failures, detail),
+            )
+
+    def record_transition(self, service: str, event: str, status: str, detail: str) -> None:
+        with self._lock, sqlite3.connect(self.path) as conn:
+            conn.execute(
+                "INSERT INTO transitions(timestamp,service,event,status,detail) VALUES(?,?,?,?,?)",
+                (utc_now(), service, event, status, detail),
+            )
+
+    def prune(self) -> None:
+        cutoff = datetime.now(timezone.utc).timestamp() - (self.retention_days * 86400)
+        cutoff_text = datetime.fromtimestamp(cutoff, timezone.utc).isoformat(timespec="seconds")
+        with self._lock, sqlite3.connect(self.path) as conn:
+            conn.execute("DELETE FROM checks WHERE timestamp < ?", (cutoff_text,))
+            conn.execute("DELETE FROM transitions WHERE timestamp < ?", (cutoff_text,))
+
+    def recent(self, limit: int = 100) -> dict[str, Any]:
+        limit = max(1, min(limit, 1000))
+        with self._lock, sqlite3.connect(self.path) as conn:
+            conn.row_factory = sqlite3.Row
+            checks = [dict(row) for row in conn.execute(
+                "SELECT * FROM checks ORDER BY id DESC LIMIT ?", (limit,)
+            )]
+            transitions = [dict(row) for row in conn.execute(
+                "SELECT * FROM transitions ORDER BY id DESC LIMIT ?", (limit,)
+            )]
+        return {"checks": checks, "transitions": transitions}
+
+
+class PostgresHistoryStore:
+    def __init__(self, database_url: str) -> None:
+        if psycopg is None:
+            raise RuntimeError("PostgreSQL support requires the 'psycopg' package")
+        self.database_url = database_url
+        with psycopg.connect(database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT EXISTS (
+                        SELECT FROM information_schema.tables
+                        WHERE table_name = 'checks'
+                    )
+                    """
+                )
+                checks_exists = cur.fetchone()[0]
+                cur.execute(
+                    """
+                    SELECT EXISTS (
+                        SELECT FROM information_schema.tables
+                        WHERE table_name = 'transitions'
+                    )
+                    """
+                )
+                transitions_exists = cur.fetchone()[0]
+        if not checks_exists or not transitions_exists:
+            raise RuntimeError(
+                "PostgreSQL schema is missing; apply migrations/001_init.sql "
+                "before starting cloud mode"
+            )
+
+    def record_check(self, service: str, status: str, latency: float, failures: int, detail: str) -> None:
+        with psycopg.connect(self.database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO checks(timestamp,service,status,latency_ms,consecutive_failures,detail) VALUES(%s,%s,%s,%s,%s,%s)",
+                    (utc_now(), service, status, latency, failures, detail),
+                )
+
+    def record_transition(self, service: str, event: str, status: str, detail: str) -> None:
+        with psycopg.connect(self.database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO transitions(timestamp,service,event,status,detail) VALUES(%s,%s,%s,%s)",
+                    (utc_now(), service, event, status, detail),
+                )
+
+    def recent(self, limit: int = 100) -> dict[str, Any]:
+        limit = max(1, min(limit, 1000))
+        with psycopg.connect(self.database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id,timestamp,service,status,latency_ms,consecutive_failures,detail FROM checks ORDER BY id DESC LIMIT %s",
+                    (limit,),
+                )
+                checks = [
+                    dict(zip(("id", "timestamp", "service", "status", "latency_ms", "consecutive_failures", "detail"), row))
+                    for row in cur.fetchall()
+                ]
+                cur.execute(
+                    "SELECT id,timestamp,service,event,status,detail FROM transitions ORDER BY id DESC LIMIT %s",
+                    (limit,),
+                )
+                transitions = [
+                    dict(zip(("id", "timestamp", "service", "event", "status", "detail"), row))
+                    for row in cur.fetchall()
+                ]
+        return {"checks": checks, "transitions": transitions}
+
+    def prune(self) -> None:
+        return None
+
 
 def _read_json(path: Path) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-
     except FileNotFoundError as exc:
-        raise ValueError(
-            f"Configuration file not found: {path}"
-        ) from exc
-
+        raise ValueError(f"Configuration file not found: {path}") from exc
     except json.JSONDecodeError as exc:
-<<<<<<< HEAD
         raise ValueError(f"Invalid JSON in {path}: {exc.msg}") from exc
-
     if not isinstance(value, dict):
         raise ValueError(f"Configuration root must be a JSON object: {path}")
-=======
-        raise ValueError(
-            f"Invalid JSON in {path}: {exc.msg}"
-        ) from exc
-
-    if not isinstance(value, dict):
-        raise ValueError(
-            f"Configuration root must be a JSON object: {path}"
-        )
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
-
     return value
 
 
-<<<<<<< HEAD
-=======
 def _validate_positive_number(
     value: Any,
     field_name: str,
     service_name: str,
     allow_zero: bool = False,
 ) -> float:
-
     if (
         isinstance(value, bool)
         or not isinstance(value, (int, float))
         or not math.isfinite(value)
     ):
-        raise ValueError(
-            f"Service '{service_name}' {field_name} must be a valid number"
-        )
-
+        raise ValueError(f"Service '{service_name}' {field_name} must be a valid number")
     if allow_zero:
         if value < 0:
-            raise ValueError(
-                f"Service '{service_name}' {field_name} cannot be negative"
-            )
+            raise ValueError(f"Service '{service_name}' {field_name} cannot be negative")
     elif value <= 0:
-        raise ValueError(
-            f"Service '{service_name}' {field_name} must be greater than zero"
-        )
-
+        raise ValueError(f"Service '{service_name}' {field_name} must be greater than zero")
     return float(value)
 
 
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
 def load_configuration(
     services_path: Path,
     thresholds_path: Path,
 ) -> tuple[list[Service], Thresholds]:
-<<<<<<< HEAD
-=======
-
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
     service_data = _read_json(services_path)
     threshold_data = _read_json(thresholds_path)
-
     raw_services = service_data.get("services")
-
     if not isinstance(raw_services, list) or not raw_services:
-        raise ValueError(
-            "services.json must contain a non-empty 'services' array"
-        )
+        raise ValueError("services.json must contain a non-empty 'services' array")
 
     services: list[Service] = []
     names: set[str] = set()
-
     for index, raw in enumerate(raw_services, start=1):
-
         if not isinstance(raw, dict):
-<<<<<<< HEAD
             raise ValueError(f"Service entry {index} must be an object")
-=======
-            raise ValueError(
-                f"Service entry {index} must be an object"
-            )
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
-
         name = raw.get("name")
         check_type = raw.get("type")
-
         if not isinstance(name, str) or not name.strip():
-            raise ValueError(
-                f"Service entry {index} needs a non-empty name"
-            )
-
+            raise ValueError(f"Service entry {index} needs a non-empty name")
         if name in names:
             raise ValueError(f"Duplicate service name: {name}")
-
         names.add(name)
-
         if check_type not in {"http", "tcp"}:
-            raise ValueError(
-                f"Service '{name}' has unsupported type; "
-                "use 'http' or 'tcp'"
-            )
+            raise ValueError(f"Service '{name}' has unsupported type; use 'http' or 'tcp'")
 
-<<<<<<< HEAD
-        max_latency = raw.get("max_latency_ms", 1000)
-
-        if (
-            isinstance(max_latency, bool)
-            or not isinstance(max_latency, (int, float))
-            or not math.isfinite(max_latency)
-            or max_latency <= 0
-        ):
-            raise ValueError(
-                f"Service '{name}' max_latency_ms must be "
-                "a finite number greater than zero"
-            )
-
-        startup_grace = raw.get("startup_grace_seconds", 0)
-
-        if (
-            isinstance(startup_grace, bool)
-            or not isinstance(startup_grace, (int, float))
-            or not math.isfinite(startup_grace)
-            or startup_grace < 0
-        ):
-            raise ValueError(
-                f"Service '{name}' startup_grace_seconds must be "
-                "a finite, non-negative number"
-            )
-
-        common_values = {
-            "name": name,
-            "check_type": check_type,
-            "max_latency_ms": float(max_latency),
-            "startup_grace_seconds": float(startup_grace),
-        }
-=======
         max_latency = _validate_positive_number(
             raw.get("max_latency_ms", 1000),
             "max_latency_ms",
             name,
         )
-
         startup_grace = _validate_positive_number(
             raw.get("startup_grace_seconds", 0),
             "startup_grace_seconds",
             name,
             allow_zero=True,
         )
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
 
         if check_type == "http":
-
             url = raw.get("url")
             expected_status = raw.get("expected_status", 200)
-
-<<<<<<< HEAD
+            if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+                raise ValueError(f"HTTP service '{name}' needs an http:// or https:// URL")
             if (
-                not isinstance(url, str)
-                or not url.startswith(("http://", "https://"))
-=======
-            if not isinstance(url, str) or not url.startswith(
-                ("http://", "https://")
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
-            ):
-                raise ValueError(
-                    f"HTTP service '{name}' needs an "
-                    "http:// or https:// URL"
-                )
-
-            if (
-<<<<<<< HEAD
-                isinstance(expected_status, bool)
-                or not isinstance(expected_status, int)
-=======
                 not isinstance(expected_status, int)
                 or isinstance(expected_status, bool)
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
                 or not 100 <= expected_status <= 599
             ):
                 raise ValueError(
-                    f"HTTP service '{name}' expected_status "
-                    "must be between 100 and 599"
+                    f"HTTP service '{name}' expected_status must be between 100 and 599"
                 )
-
             services.append(
                 Service(
-<<<<<<< HEAD
-                    **common_values,
-                    url=url,
-                    expected_status=expected_status,
-=======
                     name=name,
                     check_type=check_type,
                     max_latency_ms=max_latency,
                     url=url,
                     expected_status=expected_status,
                     startup_grace_seconds=startup_grace,
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
                 )
             )
-
         else:
-<<<<<<< HEAD
-=======
-
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
             host = raw.get("host")
             port = raw.get("port")
-
             if not isinstance(host, str) or not host.strip():
-<<<<<<< HEAD
                 raise ValueError(f"TCP service '{name}' needs a host")
-
             if (
-                isinstance(port, bool)
-                or not isinstance(port, int)
+                not isinstance(port, int)
+                or isinstance(port, bool)
                 or not 1 <= port <= 65535
             ):
-                raise ValueError(
-                    f"TCP service '{name}' port must be "
-                    "between 1 and 65535"
-                )
-
+                raise ValueError(f"TCP service '{name}' port must be between 1 and 65535")
             services.append(
                 Service(
-                    **common_values,
+                    name=name,
+                    check_type=check_type,
+                    max_latency_ms=max_latency,
                     host=host,
                     port=port,
+                    startup_grace_seconds=startup_grace,
                 )
             )
 
     interval = threshold_data.get("check_interval_seconds", 10)
     timeout = threshold_data.get("timeout_seconds", 2)
     failures = threshold_data.get("max_consecutive_failures", 2)
-
-    if (
-        isinstance(interval, bool)
-        or not isinstance(interval, int)
-=======
-                raise ValueError(
-                    f"TCP service '{name}' needs a host"
-                )
-
-            if (
-                not isinstance(port, int)
-                or isinstance(port, bool)
-                or not 1 <= port <= 65535
-            ):
-                raise ValueError(
-                    f"TCP service '{name}' port must be "
-                    "between 1 and 65535"
-                )
-
-            services.append(
-                Service(
-                    name=name,
-                    check_type=check_type,
-                    max_latency_ms=max_latency,
-                    host=host,
-                    port=port,
-                    startup_grace_seconds=startup_grace,
-                )
-            )
-
-    interval = threshold_data.get(
-        "check_interval_seconds", 10
-    )
-
-    timeout = threshold_data.get(
-        "timeout_seconds", 2
-    )
-
-    failures = threshold_data.get(
-        "max_consecutive_failures", 2
-    )
-
-    if (
-        not isinstance(interval, int)
-        or isinstance(interval, bool)
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
-        or interval < 1
-    ):
-        raise ValueError(
-            "check_interval_seconds must be an integer of at least 1"
-        )
-
+    if not isinstance(interval, int) or isinstance(interval, bool) or interval < 1:
+        raise ValueError("check_interval_seconds must be an integer of at least 1")
     if (
         isinstance(timeout, bool)
         or not isinstance(timeout, (int, float))
         or not math.isfinite(timeout)
         or timeout <= 0
     ):
-        raise ValueError(
-<<<<<<< HEAD
-            "timeout_seconds must be a finite number greater than zero"
-        )
+        raise ValueError("timeout_seconds must be a positive number")
+    if not isinstance(failures, int) or isinstance(failures, bool) or failures < 1:
+        raise ValueError("max_consecutive_failures must be an integer of at least 1")
 
-    if (
-        isinstance(failures, bool)
-        or not isinstance(failures, int)
-=======
-            "timeout_seconds must be a positive number"
-        )
-
-    if (
-        not isinstance(failures, int)
-        or isinstance(failures, bool)
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
-        or failures < 1
-    ):
-        raise ValueError(
-            "max_consecutive_failures must be an integer of at least 1"
-        )
-
-<<<<<<< HEAD
     return services, Thresholds(
-=======
-    thresholds = Thresholds(
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
         check_interval_seconds=interval,
         timeout_seconds=float(timeout),
         max_consecutive_failures=failures,
     )
-<<<<<<< HEAD
 
 
-=======
-
-    return services, thresholds
-
-
-# ---------------------------------------------------------------------------
-# HTTP and TCP health checks
-# ---------------------------------------------------------------------------
-
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
-def check_service(
-    service: Service,
-    timeout_seconds: float,
-) -> CheckResult:
-<<<<<<< HEAD
-=======
-
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
+def check_service(service: Service, timeout_seconds: float) -> CheckResult:
     started = time.monotonic()
-
     try:
-
         if service.check_type == "http":
-<<<<<<< HEAD
-=======
-
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
-            request = Request(
-                service.url or "",
-                headers={
-                    "User-Agent": "server-health-check/1.0"
-                },
-            )
-
+            request = Request(service.url or "", headers={"User-Agent": "server-health-check/1.0"})
             try:
-                with urlopen(
-                    request,
-                    timeout=timeout_seconds,
-                ) as response:
-
+                with urlopen(request, timeout=timeout_seconds) as response:
                     actual_status = response.status
-
             except HTTPError as exc:
                 actual_status = exc.code
-
             ok = actual_status == service.expected_status
-
-            detail = (
-                f"HTTP {actual_status}; "
-                f"expected {service.expected_status}"
-            )
-
+            detail = f"HTTP {actual_status}; expected {service.expected_status}"
         else:
-<<<<<<< HEAD
-=======
-
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
             with socket.create_connection(
                 (service.host or "", service.port or 0),
                 timeout=timeout_seconds,
             ):
                 pass
-
             ok = True
-<<<<<<< HEAD
-=======
-
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
-            detail = (
-                f"TCP connection established to "
-                f"{service.host}:{service.port}"
-            )
-
+            detail = f"TCP connection established to {service.host}:{service.port}"
     except (OSError, URLError, TimeoutError) as exc:
-
         ok = False
         detail = f"{type(exc).__name__}: {exc}"
 
-<<<<<<< HEAD
     latency_ms = (time.monotonic() - started) * 1000
-
     if ok and latency_ms > service.max_latency_ms:
-        detail += (
-            f"; latency exceeded "
-            f"{service.max_latency_ms:g} ms target"
-        )
+        detail += f"; latency exceeded {service.max_latency_ms:g} ms target"
+    return CheckResult(ok=ok, latency_ms=round(latency_ms, 2), detail=detail)
 
-    return CheckResult(
-        ok=ok,
-        latency_ms=round(latency_ms, 2),
-        detail=detail,
-    )
-=======
-    latency_ms = (
-        time.monotonic() - started
-    ) * 1000
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
-
-    if ok and latency_ms > service.max_latency_ms:
-
-        detail += (
-            f"; latency exceeded "
-            f"{service.max_latency_ms:g} ms target"
-        )
-
-    return CheckResult(
-        ok=ok,
-        latency_ms=round(latency_ms, 2),
-        detail=detail,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Service state evaluation
-# ---------------------------------------------------------------------------
 
 def evaluate_result(
     previous: ServiceState,
     result: CheckResult,
     service: Service,
     thresholds: Thresholds,
-<<<<<<< HEAD
     *,
     now: float | None = None,
+    now_monotonic: float | None = None,
 ) -> tuple[ServiceState, str | None]:
     """Evaluate a probe and return the new state and transition event."""
-
-    evaluated_at = time.monotonic() if now is None else now
+    if now is not None and now_monotonic is not None:
+        raise ValueError("Use only one of now and now_monotonic")
+    evaluated_at = time.monotonic()
+    if now is not None:
+        evaluated_at = now
+    elif now_monotonic is not None:
+        evaluated_at = now_monotonic
 
     prior_status = previous.status
-
     first_check_at = previous.first_check_at
     if first_check_at is None:
         first_check_at = evaluated_at
-
     ever_healthy = previous.ever_healthy
     first_failure_at = previous.first_failure_at
 
-    if result.ok:
-        consecutive_failures = 0
-        first_failure_at = None
-        ever_healthy = True
-
-        status = (
-            "degraded"
-            if result.latency_ms > service.max_latency_ms
-            else "healthy"
-        )
-
-    else:
-        if first_failure_at is None:
-            first_failure_at = evaluated_at
-
-        startup_elapsed = max(
-            0.0,
-            evaluated_at - first_check_at,
-        )
-
-        in_startup_grace = (
-            not ever_healthy
-            and startup_elapsed < service.startup_grace_seconds
-        )
-
-        if in_startup_grace:
-            # Ignore temporary failures while the service is starting.
-            # These probes do not count toward the failure threshold.
-            consecutive_failures = 0
-            status = "starting"
-
-        else:
-            consecutive_failures = (
-                previous.consecutive_failures + 1
-            )
-
-            status = (
-                "unhealthy"
-                if consecutive_failures
-                >= thresholds.max_consecutive_failures
-                else "suspect"
-            )
-
-    state = ServiceState(
-        status=status,
-        consecutive_failures=consecutive_failures,
-        first_check_at=first_check_at,
-        ever_healthy=ever_healthy,
-        first_failure_at=first_failure_at,
-    )
-=======
-    now_monotonic: float | None = None,
-) -> tuple[ServiceState, str | None]:
-    """
-    Evaluate a health check and return the new service state
-    and an optional state-transition event.
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
-
-    Startup grace applies only before the first successful
-    health check. It is never re-enabled after recovery.
-    """
-
-    now = (
-        time.monotonic()
-        if now_monotonic is None
-        else now_monotonic
-    )
-
-    prior_status = previous.status
-
-    first_check_at = (
-        previous.first_check_at
-        if previous.first_check_at is not None
-        else now
-    )
-
-    startup_elapsed = max(
-        0.0,
-        now - first_check_at,
-    )
-
-    # Suppress failures during initial startup grace.
-    if (
-        not result.ok
-        and not previous.ever_healthy
-        and startup_elapsed < service.startup_grace_seconds
-    ):
-
-        state = ServiceState(
-            status="starting",
-            consecutive_failures=0,
-            first_check_at=first_check_at,
-            ever_healthy=False,
-        )
-
-        transition = (
-            "starting"
-            if prior_status != "starting"
-            else None
-        )
-
-        return state, transition
-
-    # Process a failed health check.
     if not result.ok:
+        startup_elapsed = max(0.0, evaluated_at - first_check_at)
+        if not ever_healthy and startup_elapsed < service.startup_grace_seconds:
+            state = ServiceState(
+                status="starting",
+                consecutive_failures=0,
+                first_check_at=first_check_at,
+                ever_healthy=False,
+                first_failure_at=None,
+            )
+            return state, "starting" if prior_status != "starting" else None
 
         failures = previous.consecutive_failures + 1
-
-        status = (
-            "unhealthy"
-            if failures >= thresholds.max_consecutive_failures
-            else "suspect"
-        )
-
+        if first_failure_at is None:
+            first_failure_at = evaluated_at
+        status = "unhealthy" if failures >= thresholds.max_consecutive_failures else "suspect"
         state = ServiceState(
             status=status,
             consecutive_failures=failures,
             first_check_at=first_check_at,
-            ever_healthy=previous.ever_healthy,
+            ever_healthy=ever_healthy,
+            first_failure_at=first_failure_at,
         )
-
-    # Process a successful health check.
     else:
-
-        failures = 0
-
-        status = (
-            "degraded"
-            if result.latency_ms > service.max_latency_ms
-            else "healthy"
-        )
-
+        status = "degraded" if result.latency_ms > service.max_latency_ms else "healthy"
         state = ServiceState(
             status=status,
             consecutive_failures=0,
             first_check_at=first_check_at,
             ever_healthy=True,
+            first_failure_at=None,
         )
 
-    # Determine the state-transition event.
     transition = None
-
-<<<<<<< HEAD
-    if status == "starting" and prior_status != "starting":
-        transition = "starting"
-
-    elif status == "unhealthy" and prior_status != "unhealthy":
-        transition = "unhealthy"
-
-=======
-    if status == "unhealthy" and prior_status != "unhealthy":
-
-        transition = "unhealthy"
-
-    elif status == "healthy" and not previous.ever_healthy:
-
-        transition = "ready"
-
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
-    elif (
-        status == "healthy"
-        and prior_status in {"suspect", "unhealthy", "degraded"}
-    ):
-<<<<<<< HEAD
-=======
-
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
+    if not result.ok:
+        if status == "unhealthy" and prior_status != "unhealthy":
+            transition = "unhealthy"
+    elif status == "healthy" and prior_status in {"suspect", "unhealthy", "degraded"}:
         transition = "recovered"
-
     elif status == "degraded" and prior_status != "degraded":
-
         transition = "degraded"
-
-<<<<<<< HEAD
-=======
-    # Return both values expected by the monitor and tests.
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
+    elif status == "healthy" and not ever_healthy:
+        transition = "ready"
     return state, transition
 
 
-# ---------------------------------------------------------------------------
-# JSON Lines logging
-# ---------------------------------------------------------------------------
-
 class JsonlLogger:
-
     def __init__(self, log_path: Path) -> None:
-
-        log_path.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
-        self._handle = log_path.open(
-            "a",
-            encoding="utf-8",
-        )
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        self._handle = log_path.open("a", encoding="utf-8")
 
     def write(self, record: dict[str, Any]) -> None:
-<<<<<<< HEAD
         line = json.dumps(record, sort_keys=True)
-=======
-
-        line = json.dumps(
-            record,
-            sort_keys=True,
-        )
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
-
         print(line, flush=True)
-
         self._handle.write(line + "\n")
         self._handle.flush()
 
     def close(self) -> None:
-
         self._handle.close()
 
 
-# ---------------------------------------------------------------------------
-# Time utilities
-# ---------------------------------------------------------------------------
-
 def utc_now() -> str:
-
-    return datetime.now(
-        timezone.utc
-    ).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-# ---------------------------------------------------------------------------
-# Main monitoring loop
-# ---------------------------------------------------------------------------
+def update_heartbeat(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+
+
+class AlertManager:
+    def __init__(
+        self,
+        webhook_url: str,
+        cooldown_seconds: float = 300,
+        opener: Any = urlopen,
+    ) -> None:
+        self.webhook_url = webhook_url
+        self.cooldown_seconds = max(0.0, cooldown_seconds)
+        self._opener = opener
+        self._last_sent: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def send(self, service: str, event: str, status: str, detail: str) -> bool:
+        if not self.webhook_url:
+            return False
+        now = time.monotonic()
+        key = f"{service}:{event}"
+        with self._lock:
+            previous = self._last_sent.get(key)
+            if previous is not None and now - previous < self.cooldown_seconds:
+                return False
+            self._last_sent[key] = now
+        severity = "critical" if event in {"unhealthy", "starting"} else "info"
+        payload = json.dumps({
+            "severity": severity,
+            "service": service,
+            "event": event,
+            "status": status,
+            "timestamp": utc_now(),
+            "detail": detail,
+            "incident": event == "unhealthy",
+            "recovery": event in {"ready", "recovered"},
+        }).encode("utf-8")
+        request = Request(
+            self.webhook_url,
+            data=payload,
+            headers={"Content-Type": "application/json", "User-Agent": "server-health-check/1.0"},
+            method="POST",
+        )
+        try:
+            with self._opener(request, timeout=3) as response:
+                return 200 <= response.status < 300
+        except (OSError, URLError, TimeoutError):
+            return False
+
+
+class DedicatedServer:
+    def __init__(
+        self,
+        port: int,
+        metrics: Metrics | None = None,
+        states: dict[str, ServiceState] | None = None,
+        history: HistoryStore | None = None,
+        basic_auth_user: str = "",
+        basic_auth_password: str = "",
+    ) -> None:
+        self.port = port
+        self.metrics = metrics
+        self.states = states or {}
+        self.history = history
+        self.basic_auth_user = basic_auth_user
+        self.basic_auth_password = basic_auth_password
+        self._thread: threading.Thread | None = None
+
+    def _authorized(self, headers: Any) -> bool:
+        if not self.basic_auth_user:
+            return True
+        expected = f"{self.basic_auth_user}:{self.basic_auth_password}".encode("utf-8")
+        authorization = headers.get("Authorization", "")
+        scheme, _, encoded = authorization.partition(" ")
+        if scheme.lower() != "basic":
+            return False
+        try:
+            provided = base64.b64decode(encoded.strip(), validate=True)
+        except Exception:
+            return False
+        return hmac.compare_digest(provided, expected)
+
+    def start(self) -> None:
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, _format: str, *_args: Any) -> None:
+                return
+
+            def do_GET(self) -> None:
+                path = self.path.split("?", 1)[0]
+                if path != "/health" and not owner._authorized(self.headers):
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Basic realm="Server Health Check"')
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if path == "/health":
+                    body = b'{"status":"ok"}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if owner.metrics is not None and path == "/metrics":
+                    body = owner.metrics.render().encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; version=0.0.4")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if owner.history is not None and path in {"/", "/api/status"}:
+                    payload = {
+                        "services": {
+                            name: {
+                                "status": state.status,
+                                "consecutive_failures": state.consecutive_failures,
+                                "ever_healthy": state.ever_healthy,
+                            }
+                            for name, state in owner.states.items()
+                        },
+                        "history": owner.history.recent(),
+                    }
+                    body = json.dumps(payload, sort_keys=True).encode("utf-8")
+                    if path == "/":
+                        body = ("<!doctype html><html><body><h1>Server Health Status</h1>"
+                                "<pre>" + json.dumps(payload, sort_keys=True, indent=2) +
+                                "</pre></body></html>").encode("utf-8")
+                        content_type = "text/html; charset=utf-8"
+                    else:
+                        content_type = "application/json"
+                    self.send_response(200)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_error(404)
+
+        server = ThreadingHTTPServer(("0.0.0.0", self.port), Handler)
+
+        def serve() -> None:
+            server.serve_forever(poll_interval=0.5)
+
+        self._thread = threading.Thread(target=serve, name="dedicated-http", daemon=True)
+        self._thread.start()
+
 
 def run_monitor() -> None:
-<<<<<<< HEAD
-    services_path = Path(
-        os.getenv("SERVICES_CONFIG", "/app/config/services.json")
-    )
-
-    thresholds_path = Path(
-        os.getenv("THRESHOLDS_CONFIG", "/app/config/thresholds.json")
-=======
-
-    services_path = Path(
-        os.getenv(
-            "SERVICES_CONFIG",
-            "/app/config/services.json",
-        )
-    )
-
-    thresholds_path = Path(
-        os.getenv(
-            "THRESHOLDS_CONFIG",
-            "/app/config/thresholds.json",
-        )
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
-    )
-
-    log_path = Path(
-        os.getenv(
-            "LOG_FILE",
-            "/var/log/server-health-check/monitor.jsonl",
-        )
-    )
-
-    heartbeat_path = Path(
-<<<<<<< HEAD
-        os.getenv("HEARTBEAT_FILE", "/tmp/monitor-heartbeat")
-=======
-        os.getenv(
-            "HEARTBEAT_FILE",
-            "/tmp/monitor-heartbeat",
-        )
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
-    )
-
-    services, thresholds = load_configuration(
-        services_path,
-        thresholds_path,
-    )
-
+    services_path = Path(os.getenv("SERVICES_CONFIG", "/app/config/services.json"))
+    thresholds_path = Path(os.getenv("THRESHOLDS_CONFIG", "/app/config/thresholds.json"))
+    log_path = Path(os.getenv("LOG_FILE", "/var/log/server-health-check/monitor.jsonl"))
+    heartbeat_path = Path(os.getenv("HEARTBEAT_FILE", "/tmp/monitor-heartbeat"))
+    metrics_port = int(os.getenv("METRICS_PORT", "9090"))
+    status_port = int(os.getenv("STATUS_PORT", "8088"))
+    if not 1 <= metrics_port <= 65535 or not 1 <= status_port <= 65535:
+        raise ValueError("METRICS_PORT and STATUS_PORT must be between 1 and 65535")
+    if metrics_port == status_port:
+        raise ValueError("METRICS_PORT and STATUS_PORT must be different")
+    database_path = Path(os.getenv("DATABASE_PATH", "/tmp/server-health-history.sqlite3"))
+    retention_days = int(os.getenv("HISTORY_RETENTION_DAYS", "30"))
+    if not 1 <= retention_days <= 3650:
+        raise ValueError("HISTORY_RETENTION_DAYS must be between 1 and 3650")
+    cooldown = float(os.getenv("ALERT_COOLDOWN_SECONDS", "300"))
+    if not math.isfinite(cooldown) or cooldown < 0:
+        raise ValueError("ALERT_COOLDOWN_SECONDS must be finite and non-negative")
+    services, thresholds = load_configuration(services_path, thresholds_path)
     logger = JsonlLogger(log_path)
-
-    states = {
-        service.name: ServiceState()
-        for service in services
-    }
-
+    states = {service.name: ServiceState() for service in services}
+    metrics = Metrics()
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if database_url:
+        missing = [
+            name
+            for name in ("STATUS_AUTH_USER", "STATUS_AUTH_PASSWORD")
+            if not os.getenv(name, "").strip()
+        ]
+        if missing:
+            raise ValueError(
+                "Cloud DATABASE_URL mode requires STATUS_AUTH_USER and "
+                "STATUS_AUTH_PASSWORD"
+            )
+    if database_url:
+        history = PostgresHistoryStore(database_url)
+    else:
+        history = HistoryStore(database_path, retention_days)
+        history.prune()
+    alerts = AlertManager(os.getenv("ALERT_WEBHOOK_URL", "").strip(), cooldown)
+    DedicatedServer(
+        metrics_port,
+        metrics=metrics,
+        basic_auth_user=os.getenv("METRICS_AUTH_USER", "").strip(),
+        basic_auth_password=os.getenv("METRICS_AUTH_PASSWORD", "").strip(),
+    ).start()
+    DedicatedServer(
+        status_port,
+        states=states,
+        history=history,
+        basic_auth_user=os.getenv("STATUS_AUTH_USER", "").strip(),
+        basic_auth_password=os.getenv("STATUS_AUTH_PASSWORD", "").strip(),
+    ).start()
     stopping = False
 
-    def request_stop(
-        _signum: int,
-        _frame: Any,
-    ) -> None:
-<<<<<<< HEAD
+    def request_stop(_signum: int, _frame: Any) -> None:
         nonlocal stopping
         stopping = True
 
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
-
-    monitor_started_at = time.monotonic()
-
-    logger.write(
-        {
-            "timestamp": utc_now(),
-            "event": "monitor_started",
-            "services": [service.name for service in services],
-            "check_interval_seconds": (
-                thresholds.check_interval_seconds
-            ),
-            "timeout_seconds": thresholds.timeout_seconds,
-            "startup_grace_seconds": {
-                service.name: service.startup_grace_seconds
-                for service in services
-            },
-        }
-    )
+    logger.write({
+        "timestamp": utc_now(),
+        "event": "monitor_started",
+        "services": [service.name for service in services],
+        "check_interval_seconds": thresholds.check_interval_seconds,
+    })
 
     try:
-        # Running service probes concurrently ensures that all initial
-        # checks begin promptly instead of waiting for earlier probes
-        # to finish one by one.
         with ThreadPoolExecutor(
             max_workers=len(services),
             thread_name_prefix="health-check",
         ) as executor:
-
             while not stopping:
                 cycle_started = time.monotonic()
-
-                futures = {}
-                probe_times = {}
-
-                # Dispatch all probes immediately at the beginning
-                # of each monitoring cycle.
-                for service in services:
-                    probe_started_at = time.monotonic()
-                    probe_started_utc = utc_now()
-
-                    probe_times[service.name] = {
-                        "monotonic": probe_started_at,
-                        "utc": probe_started_utc,
-                    }
-
-                    futures[service.name] = executor.submit(
+                futures = {
+                    service.name: executor.submit(
                         check_service,
                         service,
                         thresholds.timeout_seconds,
                     )
-
-                # Collect results and update each service state.
+                    for service in services
+                }
                 for service in services:
                     if stopping:
                         break
-
                     result = futures[service.name].result()
-
-                    probe_started_at = probe_times[
-                        service.name
-                    ]["monotonic"]
-
-                    probe_started_utc = probe_times[
-                        service.name
-                    ]["utc"]
-
                     new_state, transition = evaluate_result(
                         states[service.name],
                         result,
                         service,
                         thresholds,
-                        now=probe_started_at,
                     )
-
                     states[service.name] = new_state
-
-                    startup_elapsed = max(
-                        0.0,
-                        probe_started_at
-                        - new_state.first_check_at,
+                    metrics.record_check(
+                        service.name,
+                        new_state.status,
+                        new_state.consecutive_failures,
+                        result.latency_ms,
                     )
-
-                    failure_elapsed = None
-
-                    if new_state.first_failure_at is not None:
-                        failure_elapsed = round(
-                            max(
-                                0.0,
-                                probe_started_at
-                                - new_state.first_failure_at,
-                            ),
-                            2,
-                        )
-
-                    record = {
-=======
-
-        nonlocal stopping
-        stopping = True
-
-    signal.signal(
-        signal.SIGTERM,
-        request_stop,
-    )
-
-    signal.signal(
-        signal.SIGINT,
-        request_stop,
-    )
-
-    logger.write({
-        "timestamp": utc_now(),
-        "event": "monitor_started",
-        "services": [
-            service.name
-            for service in services
-        ],
-    })
-
-    try:
-
-        while not stopping:
-
-            cycle_started = time.monotonic()
-
-            for service in services:
-
-                if stopping:
-                    break
-
-                result = check_service(
-                    service,
-                    thresholds.timeout_seconds,
-                )
-
-                previous_state = states[service.name]
-
-                new_state, transition = evaluate_result(
-                    previous_state,
-                    result,
-                    service,
-                    thresholds,
-                )
-
-                states[service.name] = new_state
-
-                logger.write({
-                    "timestamp": utc_now(),
-                    "event": "service_check",
-                    "service": service.name,
-                    "status": new_state.status,
-                    "latency_ms": result.latency_ms,
-                    "consecutive_failures": (
-                        new_state.consecutive_failures
-                    ),
-                    "startup_grace_seconds": (
-                        service.startup_grace_seconds
-                    ),
-                    "ever_healthy": new_state.ever_healthy,
-                    "detail": result.detail,
-                })
-
-                if transition:
-
+                    history.record_check(
+                        service.name,
+                        new_state.status,
+                        result.latency_ms,
+                        new_state.consecutive_failures,
+                        result.detail,
+                    )
                     logger.write({
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
                         "timestamp": utc_now(),
-                        "check_started_at": probe_started_utc,
                         "event": "service_check",
                         "service": service.name,
                         "status": new_state.status,
                         "latency_ms": result.latency_ms,
-                        "consecutive_failures": (
-                            new_state.consecutive_failures
-                        ),
-                        "startup_grace_seconds": (
-                            service.startup_grace_seconds
-                        ),
-                        "startup_elapsed_seconds": round(
-                            startup_elapsed,
-                            2,
-                        ),
+                        "consecutive_failures": new_state.consecutive_failures,
+                        "startup_grace_seconds": service.startup_grace_seconds,
                         "ever_healthy": new_state.ever_healthy,
-                        "failure_elapsed_seconds": failure_elapsed,
-                        "seconds_since_monitor_start": round(
-                            max(
-                                0.0,
-                                probe_started_at
-                                - monitor_started_at,
-                            ),
-                            2,
-                        ),
                         "detail": result.detail,
-                    }
-
-                    logger.write(record)
-
+                    })
                     if transition:
-                        logger.write(
-                            {
-                                "timestamp": utc_now(),
-                                "event": transition,
-                                "service": service.name,
-                                "status": new_state.status,
-                                "consecutive_failures": (
-                                    new_state.consecutive_failures
-                                ),
-                                "failure_elapsed_seconds": (
-                                    failure_elapsed
-                                ),
-                                "detail": result.detail,
-                            }
+                        metrics.record_transition(service.name, transition)
+                        history.record_transition(
+                            service.name,
+                            transition,
+                            new_state.status,
+                            result.detail,
                         )
-
-                heartbeat_path.parent.mkdir(
-                    parents=True,
-                    exist_ok=True,
-                )
-
-                heartbeat_path.touch()
-
+                        if transition in {"unhealthy", "ready", "recovered"}:
+                            alerts.send(
+                                service.name,
+                                transition,
+                                new_state.status,
+                                result.detail,
+                            )
+                        logger.write({
+                            "timestamp": utc_now(),
+                            "event": transition,
+                            "service": service.name,
+                            "status": new_state.status,
+                            "consecutive_failures": new_state.consecutive_failures,
+                            "detail": result.detail,
+                        })
+                metrics.record_cycle()
+                update_heartbeat(heartbeat_path)
                 elapsed = time.monotonic() - cycle_started
-
-                sleep_seconds = max(
-                    0.0,
-                    thresholds.check_interval_seconds - elapsed,
-                )
-
+                sleep_seconds = max(0.0, thresholds.check_interval_seconds - elapsed)
                 if sleep_seconds > 0 and not stopping:
                     time.sleep(sleep_seconds)
-
-<<<<<<< HEAD
     finally:
-        logger.write(
-            {
-                "timestamp": utc_now(),
-                "event": "monitor_stopped",
-            }
-        )
-=======
-            # Update monitor heartbeat after every cycle.
-            heartbeat_path.parent.mkdir(
-                parents=True,
-                exist_ok=True,
-            )
-
-            heartbeat_path.touch()
-
-            elapsed = (
-                time.monotonic() - cycle_started
-            )
-
-            sleep_duration = max(
-                0.0,
-                thresholds.check_interval_seconds - elapsed,
-            )
-
-            if sleep_duration > 0:
-                time.sleep(sleep_duration)
-
-    finally:
-
-        logger.write({
-            "timestamp": utc_now(),
-            "event": "monitor_stopped",
-        })
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
-
+        logger.write({"timestamp": utc_now(), "event": "monitor_stopped"})
         logger.close()
 
 
