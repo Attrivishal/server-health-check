@@ -4,6 +4,8 @@
 __pycache__
 *.py[cod]
 tests
+test_support
+evidence
 logs/*
 README.md
 install.sh

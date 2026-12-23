@@ -9,19 +9,95 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from src.health_monitor import (
+    AlertManager,
     CheckResult,
+    DedicatedServer,
+    HistoryStore,
+    Metrics,
     Service,
     ServiceState,
     Thresholds,
     check_service,
     evaluate_result,
     load_configuration,
+    update_heartbeat,
 )
+
+
+class FoundationTests(unittest.TestCase):
+
+    def test_status_basic_auth_accepts_and_rejects_credentials(self):
+        server = DedicatedServer(
+            8088,
+            basic_auth_user="reader",
+            basic_auth_password="secret",
+        )
+        encoded = __import__("base64").b64encode(b"reader:secret").decode("ascii")
+        self.assertTrue(server._authorized({"Authorization": f"Basic {encoded}"}))
+        self.assertFalse(server._authorized({"Authorization": "Basic " + __import__("base64").b64encode(b"reader:no").decode("ascii")}))
+        self.assertFalse(server._authorized({}))
+
+    def test_metrics_render_core_series(self):
+        metrics = Metrics()
+        metrics.record_check("web", "healthy", 0, 12.5)
+        metrics.record_transition("web", "ready")
+        metrics.record_cycle()
+        rendered = metrics.render()
+        self.assertIn("monitor_uptime_seconds", rendered)
+        self.assertIn('monitor_checks_total{service="web",status="healthy"}', rendered)
+        self.assertIn('monitor_state_transitions_total{service="web",event="ready"}', rendered)
+        self.assertIn("monitor_check_cycles_total 1", rendered)
+        self.assertIn('monitor_probe_latency_ms_p50{service="web"}', rendered)
+        self.assertIn('monitor_probe_latency_ms_p95{service="web"}', rendered)
+        self.assertIn('monitor_probe_latency_ms_p99{service="web"}', rendered)
+        self.assertIn('monitor_probe_freshness_seconds{service="web"}', rendered)
+
+    def test_history_persists_checks_and_transitions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = HistoryStore(Path(directory) / "history.sqlite3")
+            store.record_check("web", "healthy", 12.5, 0, "HTTP 200")
+            store.record_transition("web", "ready", "healthy", "HTTP 200")
+            history = store.recent()
+            self.assertEqual(history["checks"][0]["service"], "web")
+            self.assertEqual(history["transitions"][0]["event"], "ready")
+
+    def test_alert_deduplicates_and_sends_structured_payload(self):
+        sent = []
+
+        class Response:
+            status = 202
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        def opener(request, timeout):
+            sent.append(json.loads(request.data.decode("utf-8")))
+            return Response()
+
+        alerts = AlertManager("https://hooks.example.test", cooldown_seconds=300, opener=opener)
+        self.assertTrue(alerts.send("web", "unhealthy", "unhealthy", "failed"))
+        self.assertFalse(alerts.send("web", "unhealthy", "unhealthy", "failed again"))
+        self.assertEqual(sent[0]["service"], "web")
+        self.assertEqual(sent[0]["severity"], "critical")
+        self.assertTrue(sent[0]["incident"])
+
+
+class MonitorHeartbeatTests(unittest.TestCase):
+
+    def test_heartbeat_file_is_created(self):
+        with tempfile.TemporaryDirectory() as directory:
+            heartbeat_path = Path(directory) / "monitor-heartbeat"
+
+            update_heartbeat(heartbeat_path)
+
+            self.assertTrue(heartbeat_path.is_file())
 
 
 class ConfigurationTests(unittest.TestCase):
 
-<<<<<<< HEAD
     def setUp(self):
         self.thresholds_data = {
             "check_interval_seconds": 10,
@@ -49,15 +125,6 @@ class ConfigurationTests(unittest.TestCase):
     def test_loads_http_and_tcp_services_and_thresholds(self):
         with tempfile.TemporaryDirectory() as directory:
             services_data = {
-=======
-    def test_loads_http_and_tcp_services_and_thresholds(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            services = root / "services.json"
-            thresholds = root / "thresholds.json"
-
-            services.write_text(json.dumps({
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
                 "services": [
                     {
                         "name": "web",
@@ -73,7 +140,6 @@ class ConfigurationTests(unittest.TestCase):
                         "host": "cache",
                         "port": 6379,
                         "max_latency_ms": 300,
-<<<<<<< HEAD
                         "startup_grace_seconds": 10,
                     },
                 ]
@@ -132,39 +198,10 @@ class ConfigurationTests(unittest.TestCase):
             self.assertEqual(
                 services[0].startup_grace_seconds,
                 0,
-=======
-                    },
-                ]
-            }), encoding="utf-8")
-
-            thresholds.write_text(json.dumps({
-                "check_interval_seconds": 10,
-                "timeout_seconds": 2,
-                "max_consecutive_failures": 2,
-            }), encoding="utf-8")
-
-            loaded_services, loaded_thresholds = load_configuration(
-                services, thresholds
-            )
-
-            self.assertEqual(
-                [service.name for service in loaded_services],
-                ["web", "cache"],
-            )
-            self.assertEqual(
-                loaded_thresholds.max_consecutive_failures, 2
-            )
-            self.assertEqual(
-                loaded_services[0].startup_grace_seconds, 15
-            )
-            self.assertEqual(
-                loaded_services[1].startup_grace_seconds, 0
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
             )
 
     def test_rejects_unsupported_check_type(self):
         with tempfile.TemporaryDirectory() as directory:
-<<<<<<< HEAD
             services_data = {
                 "services": [
                     {
@@ -225,25 +262,6 @@ class ConfigurationTests(unittest.TestCase):
                             services_path,
                             thresholds_path,
                         )
-=======
-            root = Path(directory)
-            services = root / "services.json"
-            thresholds = root / "thresholds.json"
-
-            services.write_text(
-                json.dumps({
-                    "services": [
-                        {"name": "db", "type": "sql"}
-                    ]
-                }),
-                encoding="utf-8",
-            )
-
-            thresholds.write_text("{}", encoding="utf-8")
-
-            with self.assertRaisesRegex(ValueError, "unsupported type"):
-                load_configuration(services, thresholds)
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
 
 
 class StateTransitionTests(unittest.TestCase):
@@ -255,18 +273,14 @@ class StateTransitionTests(unittest.TestCase):
             1000,
             url="http://web/",
         )
-
-<<<<<<< HEAD
-=======
         self.startup_service = Service(
-            "slowweb",
+            "startup",
             "http",
-            1500,
-            url="http://slowweb:8081/",
+            1000,
+            url="http://startup/",
             startup_grace_seconds=15,
         )
 
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
         self.thresholds = Thresholds(10, 2, 2)
 
     def test_first_failure_is_suspect_not_unhealthy(self):
@@ -302,10 +316,6 @@ class StateTransitionTests(unittest.TestCase):
         initial = ServiceState(
             status="unhealthy",
             consecutive_failures=3,
-<<<<<<< HEAD
-=======
-            ever_healthy=True,
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
         )
 
         state, event = evaluate_result(
@@ -318,10 +328,7 @@ class StateTransitionTests(unittest.TestCase):
         self.assertEqual(state.status, "healthy")
         self.assertEqual(state.consecutive_failures, 0)
         self.assertTrue(state.ever_healthy)
-<<<<<<< HEAD
         self.assertIsNone(state.first_failure_at)
-=======
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
         self.assertEqual(event, "recovered")
 
     def test_slow_success_is_degraded(self):
@@ -444,7 +451,8 @@ class StateTransitionTests(unittest.TestCase):
         self.assertEqual(state.status, "unhealthy")
         self.assertEqual(event, "unhealthy")
 
-        # First successful check must be classified as ready.
+        # The first successful check after a sustained outage is recovery,
+        # not initial readiness.
         state, event = evaluate_result(
             state,
             CheckResult(True, 200, "HTTP 200"),
@@ -455,7 +463,7 @@ class StateTransitionTests(unittest.TestCase):
 
         self.assertEqual(state.status, "healthy")
         self.assertTrue(state.ever_healthy)
-        self.assertEqual(event, "ready")
+        self.assertEqual(event, "recovered")
 
         # A subsequent outage must not receive startup grace.
         state, event = evaluate_result(
@@ -814,14 +822,10 @@ class NetworkCheckTests(unittest.TestCase):
                 expected_status=200,
             )
 
-<<<<<<< HEAD
             result = check_service(
                 service,
                 timeout_seconds=1,
             )
-=======
-            result = check_service(service, timeout_seconds=1)
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
 
             self.assertTrue(result.ok)
             self.assertIn("HTTP 200", result.detail)
@@ -849,14 +853,10 @@ class NetworkCheckTests(unittest.TestCase):
                 port=listener.getsockname()[1],
             )
 
-<<<<<<< HEAD
             result = check_service(
                 service,
                 timeout_seconds=1,
             )
-=======
-            result = check_service(service, timeout_seconds=1)
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
 
             self.assertTrue(result.ok)
             self.assertIn(
@@ -883,14 +883,10 @@ class NetworkCheckTests(unittest.TestCase):
             port=unused_port,
         )
 
-<<<<<<< HEAD
         result = check_service(
             service,
             timeout_seconds=0.5,
         )
-=======
-        result = check_service(service, timeout_seconds=0.5)
->>>>>>> 593572b14f8ffd3a234f852fb9b4718bb9dbea16
 
         self.assertFalse(result.ok)
         self.assertTrue(result.detail)
