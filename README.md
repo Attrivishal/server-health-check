@@ -1,3 +1,8 @@
+> [!NOTE]
+> GitHub Actions run [51436696985](https://github.com/Attrivishal/server-health-check/actions/runs/51436696985)
+> for commit `0debe31` passed `unit-tests`, `compose-smoke`, `scenario-smoke`,
+> and `terraform-validation`. This evidence does not claim that all configured
+> CI jobs or a newer branch state passed.
 
 # Server Health Check — Noise-Resistant Synthetic Health & SLO Monitoring Platform
 
@@ -935,8 +940,14 @@ local/container pass from this release-readiness review:
 The recorded historical measurements are not a substitute for re-running
 scenarios in the target environment. Final runtime startup and endpoint checks
 from this pass observed all four containers healthy and the monitor metrics/status
-endpoints responsive. GitHub Actions execution was not available locally, so
-GitHub-hosted pass status is not claimed.
+endpoints responsive.
+
+GitHub Actions run
+[51436696985](https://github.com/Attrivishal/server-health-check/actions/runs/51436696985),
+triggered by commit `0debe31` on `main`, completed successfully. The
+`unit-tests`, `compose-smoke`, `scenario-smoke`, and `terraform-validation`
+jobs passed. This verifies the workflow on GitHub-hosted runners; future
+workflow or dependency changes require a new run.
 
 ---
 
@@ -948,9 +959,9 @@ The repository includes a GitHub Actions workflow at:
 .github/workflows/tests.yml
 ```
 
-The workflow runs Python unit tests and a Compose smoke build/start check on
-pushes and pull requests using Python 3.12. It was not executed in GitHub Actions
-by this local pass, so GitHub-hosted pass status is not claimed here.
+The workflow runs Python unit tests, Compose smoke build/start checks,
+bounded scenario smoke tests, and Terraform validation on pushes and pull
+requests using Python 3.12 and GitHub-hosted runners.
 
 ---
 
