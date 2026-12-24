@@ -1,0 +1,15 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+  external_labels:
+    environment: local-compose
+    telemetry_type: synthetic-demo
+
+scrape_configs:
+  - job_name: server-health-monitor
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["monitor:9090"]
+        labels:
+          app: server-health-check
+          telemetry_source: synthetic
