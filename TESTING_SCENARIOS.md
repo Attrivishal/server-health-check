@@ -41,16 +41,18 @@ The environment contains four services:
 | `redis` | Redis TCP endpoint |
 | `slowweb` | Controllable HTTP test server |
 
-The standalone delayed test server defaults test control off
-(`TEST_CONTROL_ENABLED=false`). The repository Compose test stack deliberately
-overrides it to enabled (`TEST_CONTROL_ENABLED=true`) so controlled startup,
-never-ready, recovery, and post-recovery scenarios can be exercised. slowweb
-does not publish a host port. Do not enable test control in production.
+The standalone delayed test server and repository Compose test stack default test
+control off (`TEST_CONTROL_ENABLED=false`). The scenario smoke script explicitly
+opts in (`TEST_CONTROL_ENABLED=true`) so controlled startup, never-ready,
+recovery, and post-recovery scenarios can be exercised. slowweb does not publish
+a host port. Do not enable test control in production.
 
 Default local ports are: web 8081, metrics 9090, and status 8088. They can be
 overridden with `WEB_HOST_PORT`, `METRICS_HOST_PORT`, and `STATUS_HOST_PORT`.
-The metrics/status endpoints are unauthenticated and should remain on trusted
-local networks.
+In local Compose defaults, metrics/status endpoints have no auth configured and
+should remain on trusted local networks. Optional HTTP Basic Auth is supported
+via `METRICS_AUTH_*` / `STATUS_AUTH_*`, and `STATUS_AUTH_*` is required when
+cloud `DATABASE_URL` mode is enabled.
 
 ## 2. Run Python Regression Tests
 
@@ -69,15 +71,17 @@ Run the complete test suite:
 python3 -m unittest discover -s tests -v
 ```
 
-The current regression suite contains 26 tests covering configuration validation,
-HTTP and TCP checks, startup grace periods, never-ready detection calculations,
-state transitions, recovery, post-recovery failures, metrics, persistence, alerts,
-and heartbeat behavior.
+The current regression suite contains 32 tests (expanded from the historical
+26-test baseline) covering configuration validation, HTTP and TCP checks,
+startup grace periods, never-ready detection calculations, state transitions,
+recovery, post-recovery failures, metrics (including one-hot
+`monitor_service_status`), PostgreSQL pool/fail-fast seams, graceful shutdown,
+persistence, alerts, and heartbeat behavior.
 
 Expected result:
 
 ```text
-Ran 26 tests
+Ran 32 tests
 
 OK
 ```

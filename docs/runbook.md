@@ -1,5 +1,8 @@
 # Operations runbook
 
+> **Current scope:** portfolio/dev and source/template work. Live AWS procedures
+> below are planned and must not be treated as executed or verified.
+
 ## Monitor outage
 Check ECS service events and task logs; verify heartbeat and restart task.
 
@@ -22,3 +25,14 @@ after database compatibility is reviewed.
 ## Data recovery
 Restore RDS from an automated snapshot or point-in-time recovery per AWS backup
 policy. Test restores before relying on them.
+
+## Before live AWS execution
+
+- verify the selected non-root SSO/federated identity,
+- verify the intended account and region,
+- review Terraform plan/resource/cost/rollback/cleanup,
+- confirm remote state and lock ownership,
+- confirm DNS/ACM, ECS/RDS networking, alert destination, and rollback target,
+- obtain the separate approval required for apply, DNS/ACM, deployment, and
+  alert-channel changes,
+- and record evidence for any live operation.

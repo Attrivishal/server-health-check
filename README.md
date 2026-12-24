@@ -1,7 +1,116 @@
 
-# Server Health Check
+# Server Health Check — Noise-Resistant Synthetic Health & SLO Monitoring Platform
 
-A lightweight service-health monitoring project with two separate implementations:
+git --version
+docker --version
+docker info
+aws --version
+gh --version
+jq --version
+ruff --version
+tflint --version
+trivy --version
+tfenv --version
+terraform versionA lightweight, containerized **synthetic health & SLO monitoring prototype** built for **Cloud Engineering, DevOps, and SRE** learning and portfolio demonstrations.
+
+> **30-second pitch:** Naive uptime monitors cause **alert fatigue** during cold starts and miss **silent latency degradation** when an endpoint still returns `HTTP 200`. Server Health Check runs concurrent HTTP/TCP probes with per-service startup grace, consecutive-failure thresholds, latency degradation detection, alert cooldown/deduplication, dual SQLite/PostgreSQL persistence, Prometheus + Grafana observability, graceful `SIGTERM` shutdown, DevSecOps CI definitions, and hardened AWS ECS/RDS/ALB Terraform source.
+
+### The Real Industry Problem
+1. **Alert fatigue (false alarms):** Services often need 10–30 seconds to warm up on deploy or restart. Monitors without startup grace fire false `DOWN` alerts.
+2. **Silent latency degradation:** An endpoint returning `HTTP 200` in 1,800 ms looks "green" to naive checks while users experience timeouts. This monitor tracks `degraded` separately from availability failures (`suspect` / `unhealthy`).
+
+### High-Level Architecture (Portfolio View)
+
+```mermaid
+flowchart LR
+  subgraph Local["Local Docker Compose (Verified)"]
+    Monitor["Python Monitor\n(SIGTERM, Pool, 6-State Machine)"]
+    Web["Nginx (HTTP)"]
+    Redis["Redis (TCP)"]
+    SlowWeb["Delayed Test Server\n(Fault Injection)"]
+    SQLite[("SQLite History")]
+    Monitor --> Web
+    Monitor --> Redis
+    Monitor --> SlowWeb
+    Monitor --> SQLite
+  end
+
+  subgraph Obs["Optional Profile: --profile observability"]
+    Prom["Prometheus :9091\n(scrapes :9090/metrics)"]
+    Graf["Grafana :3000\n(Provisioned Dashboard)"]
+    Prom --> Monitor
+    Graf --> Prom
+  end
+
+  subgraph AWS["AWS Reference Terraform (NOT Deployed)"]
+    ECS["ECS Fargate"]
+    RDS[("RDS PostgreSQL 16")]
+    ALB["ALB"]
+    SM["Secrets Manager / ECR"]
+    ECS --> RDS
+    ALB --> ECS
+    ECS --> SM
+  end
+```
+
+### Quick Start (Base Stack — Lightweight)
+
+```bash
+docker compose up -d --build
+curl -fsS http://127.0.0.1:8088/health
+curl -fsS http://127.0.0.1:9090/metrics | grep monitor_service_status
+docker compose down -v --remove-orphans
+```
+
+### Observability Profile & Synthetic Demo Workflow
+
+> **Synthetic telemetry only:** All data from `slowweb` and the Grafana dashboard is local fault-injection data—not production traffic or real SLAs/SLOs.
+
+```bash
+# 1. Start base stack + Prometheus + Grafana
+docker compose --profile observability up -d --build
+
+# 2. Open UIs (local only)
+#    Prometheus targets: http://127.0.0.1:9091/targets
+#    Grafana dashboard:  http://127.0.0.1:3000 (default local login: admin / admin)
+
+# 3. Inject a synthetic slowweb failure (watch suspect -> unhealthy after ~18-25s)
+docker compose exec -T monitor python -c 'import urllib.request; r=urllib.request.Request("http://slowweb:8081/control",data=b"{\"ready\":false}",headers={"Content-Type":"application/json"},method="POST"); urllib.request.urlopen(r,timeout=3).read()'
+
+# 4. Recover slowweb (watch consecutive_failures reset to 0 + recovered transition)
+docker compose exec -T monitor python -c 'import urllib.request; r=urllib.request.Request("http://slowweb:8081/control",data=b"{\"ready\":true}",headers={"Content-Type":"application/json"},method="POST"); urllib.request.urlopen(r,timeout=3).read()'
+
+# 5. Tear down and remove demo volumes
+docker compose --profile observability down -v --remove-orphans
+```
+
+See [observability/README.md](observability/README.md) for the full Prometheus metrics contract (`monitor_service_status` one-hot 0/1 gauge, p50/p95/p99 latency, freshness, and transitions).
+
+### Verified vs. Not-Yet-Verified Status
+
+| Area | Status | Notes |
+|---|---|---|
+| Python unit tests & compile check | **Verified locally** | `32/32` tests pass (`python3 -m unittest discover -s tests -v`) |
+| Docker build & `psycopg_pool` import | **Verified locally** | `psycopg: 3.3.11`, `psycopg_pool: 3.3.4` inside built image |
+| Graceful `SIGTERM` shutdown | **Verified locally** | Stopped in `0.6s`, logged `monitor_stopped` with `signal: 15` |
+| Bounded fault/recovery scenario | **Verified locally** | `bash scripts/scenario_smoke.sh` passed (`ready -> unhealthy -> recovered -> unhealthy`) |
+| Compose config (base + `observability`) | **Verified locally** | `docker compose config -q` passes for both |
+| Terraform `fmt` / `init -backend=false` / `validate` | **Verified locally** | Valid configuration (`hashicorp/aws v5.100.0`, `hashicorp/random v3.9.1`) |
+| Ruff / Trivy / TFLint scans | **Not yet verified** | Configured in CI; tools not installed locally |
+| GitHub Actions CI run | **Not yet verified** | Workflows updated; requires a GitHub-hosted push/PR run |
+| Live Prometheus/Grafana container/API scrape | **Verified (API/container)** | Verified using `GRAFANA_HOST_PORT=3002`; no browser-visual screenshot claimed |
+| Live AWS deployment / URLs | **Not deployed** | Blocked until a non-root IAM/SSO role is configured |
+
+### AWS Planned-Later Status & Intentionally Out of Scope
+
+- **AWS status:** `infra/aws/` contains hardened Terraform source (immutable ECR tags + lifecycle policy, remote S3 backend template, optional disabled-by-default CloudWatch alarms, SNS topic, and `$25` AWS Budget). **No live AWS resources are deployed or claimed.** See [docs/aws-architecture.md](docs/aws-architecture.md) and [docs/aws-account-admin-handoff.md](docs/aws-account-admin-handoff.md).
+- **Intentionally out of scope:** Kubernetes, high availability/multi-region probes, multi-tenancy, managed identity provider (OIDC/SSO app auth), durable SQS alerting queues, and enterprise SaaS features.
+
+---
+
+## Detailed Reference Documentation
+
+The repository contains two separate implementations:
 
 1. **Linux host monitoring** — the original Bash-based checker (`checkup.sh` and `install.sh`).
 2. **Container service monitoring** — a Python monitor that runs in Docker Compose and checks configured HTTP and TCP endpoints.
@@ -638,7 +747,7 @@ python3 -m py_compile src/health_monitor.py test_support/delayed_server.py tests
 python3 -m unittest discover -s tests -v
 ```
 
-The suite contains 26 tests. It covers:
+The current suite contains 32 tests (expanded from the historical 26-test baseline in `evidence/`). It covers:
 
 | Test area | Behaviour |
 |---|---|
@@ -813,7 +922,7 @@ local/container pass from this release-readiness review:
 
 | Validation | Observed result | Outcome |
 |---|---:|---|
-| Python regression suite | 26 tests | Passed |
+| Python regression suite (2026-12-23 historical snapshot) | 26 tests | Passed (current suite: 32 tests) |
 | Python syntax compilation | All three updated Python files | Passed |
 | Docker Compose configuration | `docker compose config -q` | Passed |
 | Initial probe dispatch | 0.0 seconds after monitor start in the observed run | Within 5-second target |
@@ -1146,17 +1255,22 @@ of `WEB_HOST_PORT`. Metrics/status host ports are separately configurable with
 container-side dedicated ports may be changed with `METRICS_PORT` and
 `STATUS_PORT`, but when overridden Compose mappings must use matching values.
 
-The status and metrics listeners are local/container-network endpoints intended
-for a trusted local environment. There is no authentication. Do not publish them
-to an untrusted network. The slowweb `POST /control` endpoint is test-only. The standalone test server
+The status and metrics listeners are local/container-network endpoints with
+optional HTTP Basic Auth (`STATUS_AUTH_USER`/`STATUS_AUTH_PASSWORD` and
+`METRICS_AUTH_USER`/`METRICS_AUTH_PASSWORD`). Local Compose defaults to no auth,
+while cloud `DATABASE_URL` mode fails fast unless `STATUS_AUTH_USER` and
+`STATUS_AUTH_PASSWORD` are set. Do not expose them to untrusted networks without
+stronger auth/TLS (e.g., managed IdP/OIDC). The slowweb `POST /control` endpoint
+is test-only. The standalone test server
 defaults `TEST_CONTROL_ENABLED=false` outside Compose. The repository Compose
 test stack intentionally sets `TEST_CONTROL_ENABLED=true` for scenario automation;
 slowweb has no published host port in the Compose file. Do not add this endpoint
 or enable test control in production monitor images/deployments.
 
 Webhook delivery is an in-process best-effort hook: there is no durable retry
-queue or redelivery guarantee. Status and metrics listeners are unauthenticated;
-publish or firewall them only in a trusted local/network context.
+queue or redelivery guarantee. Publish or firewall status/metrics listeners only
+in a trusted network context; Basic Auth is optional locally and `STATUS_AUTH_*`
+is required in cloud `DATABASE_URL` mode.
 
 ## Enterprise/scale roadmap
 
