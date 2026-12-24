@@ -30,7 +30,7 @@ services:
       RESPONSE_DELAY_SECONDS: "0.2"
       STARTUP_DELAY_SECONDS: "${SLOWWEB_STARTUP_DELAY_SECONDS:-0}"
       NEVER_READY: "${SLOWWEB_NEVER_READY:-false}"
-      TEST_CONTROL_ENABLED: "${TEST_CONTROL_ENABLED:-true}"
+      TEST_CONTROL_ENABLED: "${TEST_CONTROL_ENABLED:-false}"
       PORT: "8081"
     healthcheck:
       test:
@@ -75,6 +75,78 @@ services:
     cpus: 0.50
     restart: unless-stopped
 
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    profiles: ["observability"]
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=24h"
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_HOST_PORT:-9091}:9090"
+    depends_on:
+      monitor:
+        condition: service_started
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.2.2
+    profiles: ["observability"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER:-admin}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:-admin}"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./observability/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./observability/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_HOST_PORT:-3000}:3000"
+    depends_on:
+      prometheus:
+        condition: service_started
+    restart: unless-stopped
+
+  postgres-integration:
+    image: postgres:16-alpine
+    profiles: ["postgres-integration"]
+    environment:
+      POSTGRES_DB: healthcheck
+      POSTGRES_USER: healthcheck
+      POSTGRES_PASSWORD: healthcheck-integration
+    volumes:
+      - postgres-integration-data:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U healthcheck -d healthcheck"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  postgres-integration-test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["postgres-integration"]
+    working_dir: /workspace
+    volumes:
+      - .:/workspace:ro
+    environment:
+      PYTHONPATH: /workspace
+      SHC_RUN_POSTGRES_INTEGRATION: "1"
+      DATABASE_URL: "postgresql://healthcheck:healthcheck-integration@postgres-integration:5432/healthcheck"
+    command: ["python", "-m", "unittest", "tests.test_postgres_integration", "-v"]
+    depends_on:
+      postgres-integration:
+        condition: service_healthy
+
 volumes:
   monitor-log:
   monitor-data:
+  prometheus-data:
+  grafana-data:
+  postgres-integration-data:
