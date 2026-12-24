@@ -126,7 +126,7 @@ jobs:
       - name: Build monitor Docker image
         run: docker build -t server-health-check-monitor:ci .
       - name: "Generate Trivy image SARIF report (report generation)"
-        uses: aquasecurity/trivy-action@v0.28.0
+        uses: aquasecurity/trivy-action@v0.32.0
         with:
           image-ref: server-health-check-monitor:ci
           scan-type: image
@@ -143,7 +143,7 @@ jobs:
           path: trivy-image-results.sarif
           if-no-files-found: warn
       - name: "Enforce Trivy image policy (fail on HIGH,CRITICAL unignored CVEs)"
-        uses: aquasecurity/trivy-action@v0.28.0
+        uses: aquasecurity/trivy-action@v0.32.0
         with:
           image-ref: server-health-check-monitor:ci
           scan-type: image
@@ -197,7 +197,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
       - name: "Generate Trivy Terraform SARIF report"
-        uses: aquasecurity/trivy-action@v0.28.0
+        uses: aquasecurity/trivy-action@v0.32.0
         with:
           scan-type: config
           scan-ref: infra/aws
@@ -213,7 +213,7 @@ jobs:
           path: trivy-terraform-results.sarif
           if-no-files-found: warn
       - name: "Enforce Trivy Terraform policy (fail on HIGH,CRITICAL)"
-        uses: aquasecurity/trivy-action@v0.28.0
+        uses: aquasecurity/trivy-action@v0.32.0
         with:
           scan-type: config
           scan-ref: infra/aws
