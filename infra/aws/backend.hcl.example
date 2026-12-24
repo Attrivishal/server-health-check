@@ -1,0 +1,23 @@
+# Encrypted remote S3 Terraform state backend template (NOT provisioned)
+#
+# Usage once a non-root bootstrap role creates the encrypted S3 bucket:
+#
+#   terraform -chdir=infra/aws init -backend-config=backend.hcl
+#
+# For local/CI validation without AWS credentials or remote state:
+#
+#   terraform -chdir=infra/aws init -backend=false
+#
+# Required S3 bucket protections before use:
+#   - Default encryption enabled (SSE-S3 or SSE-KMS)
+#   - Bucket versioning enabled
+#   - Block all public access enabled
+#   - Bucket policy enforcing TLS-only (aws:SecureTransport = false -> Deny)
+#   - Native S3 lockfile enabled below (requires Terraform >= 1.10; local
+#     workstation verified at Terraform v1.17.3)
+
+bucket       = "REPLACE_WITH_YOUR_TFSTATE_BUCKET"
+key          = "server-health-check/dev/terraform.tfstate"
+region       = "us-east-1"
+encrypt      = true
+use_lockfile = true

@@ -1,5 +1,11 @@
 terraform {
   required_version = ">= 1.6.0"
+
+  # Active partial S3 backend configuration (values supplied via backend.hcl).
+  # For local/CI validation without AWS credentials or remote state:
+  #   terraform -chdir=infra/aws init -backend=false
+  backend "s3" {}
+
   required_providers {
     aws = {
       source  = "hashicorp/aws"
