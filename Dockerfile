@@ -11,7 +11,11 @@ WORKDIR /app
 COPY src/ /app/src/
 COPY config/services.json config/thresholds.json /app/config/
 
-RUN pip install --no-cache-dir "psycopg[binary,pool]>=3.2,<4" \
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir "psycopg[binary,pool]>=3.2,<4" \
     && mkdir -p /var/log/server-health-check \
     && mkdir -p /var/lib/server-health-check \
     && chown -R 10001:10001 /app /var/log/server-health-check /var/lib/server-health-check /tmp
