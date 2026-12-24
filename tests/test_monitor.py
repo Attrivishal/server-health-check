@@ -4,7 +4,6 @@ import socket
 import tempfile
 import threading
 import unittest
-
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -14,10 +13,13 @@ from src.health_monitor import (
     DedicatedServer,
     HistoryStore,
     Metrics,
+    PostgresHistoryStore,
     Service,
     ServiceState,
+    ShutdownController,
     Thresholds,
     check_service,
+    create_history_store,
     evaluate_result,
     load_configuration,
     update_heartbeat,
@@ -47,10 +49,33 @@ class FoundationTests(unittest.TestCase):
         self.assertIn('monitor_checks_total{service="web",status="healthy"}', rendered)
         self.assertIn('monitor_state_transitions_total{service="web",event="ready"}', rendered)
         self.assertIn("monitor_check_cycles_total 1", rendered)
+        self.assertIn('monitor_probe_latency_ms_avg{service="web"}', rendered)
         self.assertIn('monitor_probe_latency_ms_p50{service="web"}', rendered)
         self.assertIn('monitor_probe_latency_ms_p95{service="web"}', rendered)
         self.assertIn('monitor_probe_latency_ms_p99{service="web"}', rendered)
         self.assertIn('monitor_probe_freshness_seconds{service="web"}', rendered)
+        self.assertIn('monitor_service_status{service="web",status="healthy"} 1', rendered)
+        self.assertIn('monitor_service_status{service="web",status="unhealthy"} 0', rendered)
+
+    def test_metrics_service_status_is_one_hot_and_updates(self):
+        metrics = Metrics()
+        metrics.record_check("web", "starting", 0, 50.0)
+        first = metrics.render()
+        expected_statuses = ("unknown", "starting", "healthy", "degraded", "suspect", "unhealthy")
+        for status in expected_statuses:
+            expected_val = 1 if status == "starting" else 0
+            self.assertIn(f'monitor_service_status{{service="web",status="{status}"}} {expected_val}', first)
+
+        metrics.record_check("web", "unhealthy", 2, 120.0)
+        second = metrics.render()
+        for status in expected_statuses:
+            expected_val = 1 if status == "unhealthy" else 0
+            self.assertIn(f'monitor_service_status{{service="web",status="{status}"}} {expected_val}', second)
+        self.assertIn('monitor_probe_latency_ms_avg{service="web"}', second)
+        self.assertIn('monitor_probe_latency_ms_p50{service="web"}', second)
+        self.assertIn('monitor_probe_latency_ms_p95{service="web"}', second)
+        self.assertIn('monitor_probe_latency_ms_p99{service="web"}', second)
+        self.assertIn('monitor_probe_freshness_seconds{service="web"}', second)
 
     def test_history_persists_checks_and_transitions(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -83,6 +108,145 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(sent[0]["service"], "web")
         self.assertEqual(sent[0]["severity"], "critical")
         self.assertTrue(sent[0]["incident"])
+
+
+class _FakeCursor:
+    def __init__(self, responses):
+        self._responses = list(responses)
+        self.executed = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def execute(self, query, params=None):
+        self.executed.append((query, params))
+
+    def fetchone(self):
+        return self._responses.pop(0)
+
+    def fetchall(self):
+        return self._responses.pop(0)
+
+
+class _FakeConnection:
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def cursor(self):
+        return self._cursor
+
+
+class _FakePool:
+    def __init__(self, cursor, kwargs):
+        self._cursor = cursor
+        self.kwargs = kwargs
+        self.closed = False
+
+    def connection(self):
+        return _FakeConnection(self._cursor)
+
+    def close(self):
+        self.closed = True
+
+
+class ReliabilityAndShutdownTests(unittest.TestCase):
+
+    def test_postgres_store_uses_pool_factory_and_closes_cleanly(self):
+        created = []
+        cursor = _FakeCursor([(True,), (True,)])
+
+        def pool_factory(**kwargs):
+            pool = _FakePool(cursor, kwargs)
+            created.append(pool)
+            return pool
+
+        store = PostgresHistoryStore(
+            "postgresql://user:pass@db.internal:5432/healthcheck",
+            min_size=2,
+            max_size=6,
+            timeout=3.5,
+            pool_factory=pool_factory,
+        )
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0].kwargs["min_size"], 2)
+        self.assertEqual(created[0].kwargs["max_size"], 6)
+        self.assertEqual(created[0].kwargs["timeout"], 3.5)
+        self.assertTrue(created[0].kwargs["open"])
+
+        store.record_check("web", "healthy", 10.2, 0, "HTTP 200")
+        self.assertIn("INSERT INTO checks", cursor.executed[-1][0])
+        store.close()
+        self.assertTrue(created[0].closed)
+
+    def test_postgres_store_missing_schema_fails_fast_and_closes_pool(self):
+        created = []
+        cursor = _FakeCursor([(True,), (False,)])
+
+        def pool_factory(**kwargs):
+            pool = _FakePool(cursor, kwargs)
+            created.append(pool)
+            return pool
+
+        with self.assertRaisesRegex(RuntimeError, "schema is missing"):
+            PostgresHistoryStore(
+                "postgresql://user:pass@db.internal:5432/healthcheck",
+                pool_factory=pool_factory,
+            )
+        self.assertTrue(created[0].closed)
+
+    def test_create_history_store_never_falls_back_to_sqlite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sqlite_path = Path(directory) / "history.sqlite3"
+            with self.assertRaisesRegex(ValueError, "STATUS_AUTH_USER"):
+                create_history_store(
+                    database_url="postgresql://user:pass@db.internal:5432/healthcheck",
+                    database_path=sqlite_path,
+                    retention_days=7,
+                    status_auth_user="",
+                    status_auth_password="",
+                )
+            self.assertFalse(sqlite_path.exists())
+
+            def failing_postgres(_url):
+                raise RuntimeError("db unreachable")
+
+            with self.assertRaisesRegex(RuntimeError, "db unreachable"):
+                create_history_store(
+                    database_url="postgresql://user:pass@db.internal:5432/healthcheck",
+                    database_path=sqlite_path,
+                    retention_days=7,
+                    status_auth_user="operator",
+                    status_auth_password="secret",
+                    postgres_factory=failing_postgres,
+                )
+            self.assertFalse(sqlite_path.exists())
+
+    def test_shutdown_controller_interrupts_wait_and_records_signal(self):
+        controller = ShutdownController()
+        self.assertFalse(controller.stopping)
+        self.assertFalse(controller.wait(0.01))
+        controller.request_stop(15)
+        self.assertTrue(controller.stopping)
+        self.assertEqual(controller.signal_number, 15)
+        self.assertTrue(controller.wait(5.0))
+
+    def test_dedicated_server_start_and_stop(self):
+        server = DedicatedServer(0, metrics=Metrics())
+        server.start()
+        self.assertIsNotNone(server._server)
+        self.assertIsNotNone(server._thread)
+        server.stop(timeout_seconds=2.0)
+        self.assertIsNone(server._server)
+        self.assertIsNone(server._thread)
 
 
 class MonitorHeartbeatTests(unittest.TestCase):
@@ -234,34 +398,36 @@ class ConfigurationTests(unittest.TestCase):
         ]
 
         for invalid_value in invalid_values:
-            with self.subTest(value=invalid_value):
-                with tempfile.TemporaryDirectory() as directory:
-                    services_data = {
-                        "services": [
-                            {
-                                "name": "web",
-                                "type": "http",
-                                "url": "http://web/",
-                                "startup_grace_seconds": invalid_value,
-                            }
-                        ]
-                    }
+            with (
+                self.subTest(value=invalid_value),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                services_data = {
+                    "services": [
+                        {
+                            "name": "web",
+                            "type": "http",
+                            "url": "http://web/",
+                            "startup_grace_seconds": invalid_value,
+                        }
+                    ]
+                }
 
-                    services_path, thresholds_path = (
-                        self.write_configuration(
-                            directory,
-                            services_data,
-                        )
+                services_path, thresholds_path = (
+                    self.write_configuration(
+                        directory,
+                        services_data,
                     )
+                )
 
-                    with self.assertRaisesRegex(
-                        ValueError,
-                        "startup_grace_seconds",
-                    ):
-                        load_configuration(
-                            services_path,
-                            thresholds_path,
-                        )
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "startup_grace_seconds",
+                ):
+                    load_configuration(
+                        services_path,
+                        thresholds_path,
+                    )
 
 
 class StateTransitionTests(unittest.TestCase):
@@ -648,6 +814,7 @@ class StartupGraceTests(unittest.TestCase):
         )
 
         self.assertEqual(state.status, "healthy")
+        self.assertEqual(event, "ready")
         self.assertTrue(state.ever_healthy)
         self.assertEqual(state.consecutive_failures, 0)
         self.assertIsNone(state.first_failure_at)
