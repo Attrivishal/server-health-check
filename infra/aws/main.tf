@@ -7,10 +7,10 @@ locals {
   name = "${var.project_name}-${var.environment}"
 }
 
-check "public_tls" {
+check "tls_required" {
   assert {
-    condition     = !var.public_alb || var.acm_certificate_arn != ""
-    error_message = "A public ALB requires acm_certificate_arn; public DNS must be configured separately."
+    condition     = var.acm_certificate_arn != ""
+    error_message = "acm_certificate_arn is required; configure public/private DNS separately."
   }
 }
 
@@ -30,7 +30,7 @@ resource "aws_subnet" "public" {
   vpc_id                  = aws_vpc.main.id
   cidr_block              = cidrsubnet(aws_vpc.main.cidr_block, 8, count.index)
   availability_zone       = local.azs[count.index]
-  map_public_ip_on_launch = true
+  map_public_ip_on_launch = false
   tags                    = { Name = "${local.name}-public-${count.index}" }
 }
 
@@ -54,6 +54,16 @@ resource "aws_route_table_association" "public" {
   count          = 2
   subnet_id      = aws_subnet.public[count.index].id
   route_table_id = aws_route_table.public.id
+}
+
+resource "aws_route_table" "private" {
+  vpc_id = aws_vpc.main.id
+}
+
+resource "aws_route_table_association" "private" {
+  count          = 2
+  subnet_id      = aws_subnet.private[count.index].id
+  route_table_id = aws_route_table.private.id
 }
 
 resource "aws_ecr_repository" "app" {
@@ -94,60 +104,133 @@ resource "aws_ecr_lifecycle_policy" "app" {
 }
 
 resource "aws_security_group" "alb" {
-  name   = "${local.name}-alb"
-  vpc_id = aws_vpc.main.id
+  name        = "${local.name}-alb"
+  description = "ALB ingress and ECS egress"
+  vpc_id      = aws_vpc.main.id
   ingress {
-    from_port   = 80
-    to_port     = 80
-    protocol    = "tcp"
-    cidr_blocks = var.public_alb ? ["0.0.0.0/0"] : [aws_vpc.main.cidr_block]
-  }
-  ingress {
+    description = "HTTPS from public or VPC clients"
     from_port   = 443
     to_port     = 443
     protocol    = "tcp"
     cidr_blocks = var.public_alb ? ["0.0.0.0/0"] : [aws_vpc.main.cidr_block]
   }
   egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
+    description = "Monitor status endpoint"
+    from_port   = 8088
+    to_port     = 8088
+    protocol    = "tcp"
+    cidr_blocks = [aws_vpc.main.cidr_block]
+  }
+  egress {
+    description = "Monitor metrics endpoint"
+    from_port   = 9090
+    to_port     = 9090
+    protocol    = "tcp"
+    cidr_blocks = [aws_vpc.main.cidr_block]
   }
 }
 
 resource "aws_security_group" "ecs" {
-  name   = "${local.name}-ecs"
-  vpc_id = aws_vpc.main.id
+  name        = "${local.name}-ecs"
+  description = "ECS monitor task ingress and restricted egress"
+  vpc_id      = aws_vpc.main.id
   ingress {
+    description     = "Status from ALB"
     from_port       = 8088
     to_port         = 8088
     protocol        = "tcp"
     security_groups = [aws_security_group.alb.id]
   }
   ingress {
+    description     = "Metrics from ALB"
     from_port       = 9090
     to_port         = 9090
     protocol        = "tcp"
     security_groups = [aws_security_group.alb.id]
   }
   egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
+    description = "PostgreSQL"
+    from_port   = 5432
+    to_port     = 5432
+    protocol    = "tcp"
+    cidr_blocks = [aws_vpc.main.cidr_block]
+  }
+  egress {
+    description = "AWS VPC interface endpoints"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = [aws_vpc.main.cidr_block]
   }
 }
 
 resource "aws_security_group" "rds" {
-  name   = "${local.name}-rds"
-  vpc_id = aws_vpc.main.id
+  name        = "${local.name}-rds"
+  description = "PostgreSQL ingress from ECS"
+  vpc_id      = aws_vpc.main.id
   ingress {
-    from_port       = 5432
-    to_port         = 5432
-    protocol        = "tcp"
-    security_groups = [aws_security_group.ecs.id]
+    description = "PostgreSQL from ECS"
+    from_port   = 5432
+    to_port     = 5432
+    protocol    = "tcp"
+    cidr_blocks = [aws_vpc.main.cidr_block]
   }
+}
+
+resource "aws_security_group" "vpc_endpoints" {
+  name        = "${local.name}-vpc-endpoints"
+  description = "AWS interface endpoint ingress from ECS"
+  vpc_id      = aws_vpc.main.id
+  ingress {
+    description = "HTTPS from ECS"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = [aws_vpc.main.cidr_block]
+  }
+}
+
+resource "aws_vpc_endpoint" "ecr_api" {
+  vpc_id              = aws_vpc.main.id
+  service_name        = "com.amazonaws.${var.aws_region}.ecr.api"
+  vpc_endpoint_type   = "Interface"
+  private_dns_enabled = true
+  subnet_ids          = aws_subnet.private[*].id
+  security_group_ids  = [aws_security_group.vpc_endpoints.id]
+}
+
+resource "aws_vpc_endpoint" "ecr_dkr" {
+  vpc_id              = aws_vpc.main.id
+  service_name        = "com.amazonaws.${var.aws_region}.ecr.dkr"
+  vpc_endpoint_type   = "Interface"
+  private_dns_enabled = true
+  subnet_ids          = aws_subnet.private[*].id
+  security_group_ids  = [aws_security_group.vpc_endpoints.id]
+}
+
+resource "aws_vpc_endpoint" "logs" {
+  vpc_id              = aws_vpc.main.id
+  service_name        = "com.amazonaws.${var.aws_region}.logs"
+  vpc_endpoint_type   = "Interface"
+  private_dns_enabled = true
+  subnet_ids          = aws_subnet.private[*].id
+  security_group_ids  = [aws_security_group.vpc_endpoints.id]
+}
+
+resource "aws_vpc_endpoint" "secretsmanager" {
+  vpc_id              = aws_vpc.main.id
+  service_name        = "com.amazonaws.${var.aws_region}.secretsmanager"
+  vpc_endpoint_type   = "Interface"
+  private_dns_enabled = true
+  subnet_ids          = aws_subnet.private[*].id
+  security_group_ids  = [aws_security_group.vpc_endpoints.id]
+}
+
+resource "aws_vpc_endpoint" "s3" {
+  vpc_id            = aws_vpc.main.id
+  service_name      = "com.amazonaws.${var.aws_region}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = [aws_route_table.private.id]
 }
 
 resource "aws_db_subnet_group" "main" {
@@ -244,11 +327,12 @@ resource "aws_iam_role" "task" {
 }
 
 resource "aws_lb" "main" {
-  name               = substr(local.name, 0, 32)
-  internal           = !var.public_alb
-  load_balancer_type = "application"
-  subnets            = aws_subnet.public[*].id
-  security_groups    = [aws_security_group.alb.id]
+  name                       = substr(local.name, 0, 32)
+  internal                   = !var.public_alb
+  load_balancer_type         = "application"
+  subnets                    = aws_subnet.public[*].id
+  security_groups            = [aws_security_group.alb.id]
+  drop_invalid_header_fields = true
 }
 
 resource "aws_lb_target_group" "app" {
@@ -266,26 +350,7 @@ resource "aws_lb_target_group" "app" {
   }
 }
 
-resource "aws_lb_listener" "http" {
-  load_balancer_arn = aws_lb.main.arn
-  port              = 80
-  protocol          = "HTTP"
-  default_action {
-    type = var.acm_certificate_arn != "" ? "redirect" : "forward"
-    dynamic "redirect" {
-      for_each = var.acm_certificate_arn != "" ? [1] : []
-      content {
-        port        = "443"
-        protocol    = "HTTPS"
-        status_code = "HTTP_301"
-      }
-    }
-    target_group_arn = var.acm_certificate_arn == "" ? aws_lb_target_group.app.arn : null
-  }
-}
-
 resource "aws_lb_listener" "https" {
-  count             = var.acm_certificate_arn != "" ? 1 : 0
   load_balancer_arn = aws_lb.main.arn
   port              = 443
   protocol          = "HTTPS"
@@ -346,16 +411,16 @@ resource "aws_ecs_service" "app" {
   desired_count   = 1
   launch_type     = "FARGATE"
   network_configuration {
-    subnets          = aws_subnet.public[*].id
+    subnets          = aws_subnet.private[*].id
     security_groups  = [aws_security_group.ecs.id]
-    assign_public_ip = true
+    assign_public_ip = false
   }
   load_balancer {
     target_group_arn = aws_lb_target_group.app.arn
     container_name   = "monitor"
     container_port   = 8088
   }
-  depends_on = [aws_lb_listener.http]
+  depends_on = [aws_lb_listener.https]
 }
 
 # ------------------------------------------------------------------------------
