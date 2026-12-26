@@ -1,0 +1,11 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+# TRY is intentionally excluded so load_configuration() preserves its uniform
+# ValueError contract across all invalid configuration cases (TRY004 waiver).
+select = ["E", "F", "W", "B", "SIM", "BLE", "EXE", "RUF"]
+# E501 is ignored explicitly to avoid churn on SQL literals and Prometheus
+# exposition format strings exceeding 100 characters.
+ignore = ["E501"]

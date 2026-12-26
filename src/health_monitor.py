@@ -1,24 +1,24 @@
-#!/usr/bin/env python3
 """Monitor HTTP and TCP services configured for the Compose network."""
 
 from __future__ import annotations
 
+import base64
+import hmac
 import json
 import math
 import os
-import base64
-import hmac
 import signal
 import socket
 import sqlite3
-import time
 import threading
+import time
+from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -26,6 +26,11 @@ try:
     import psycopg
 except ImportError:
     psycopg = None
+
+try:
+    from psycopg_pool import ConnectionPool
+except ImportError:
+    ConnectionPool = None
 
 
 @dataclass(frozen=True)
@@ -63,6 +68,16 @@ class ServiceState:
     first_failure_at: float | None = None
 
 
+SERVICE_STATUSES = (
+    "unknown",
+    "starting",
+    "healthy",
+    "degraded",
+    "suspect",
+    "unhealthy",
+)
+
+
 class Metrics:
     def __init__(self) -> None:
         self.started_at = time.monotonic()
@@ -71,6 +86,7 @@ class Metrics:
         self.failures: dict[str, int] = {}
         self.latencies: dict[str, list[float]] = {}
         self.last_check: dict[str, float] = {}
+        self.current_status: dict[str, str] = {}
         self.cycles = 0
         self._lock = threading.Lock()
 
@@ -82,6 +98,7 @@ class Metrics:
             self.latencies.setdefault(service, []).append(latency_ms)
             self.latencies[service] = self.latencies[service][-100:]
             self.last_check[service] = time.monotonic()
+            self.current_status[service] = status
 
     def record_transition(self, service: str, event: str) -> None:
         with self._lock:
@@ -112,6 +129,18 @@ class Metrics:
             ]
             for (service, status), count in sorted(self.checks.items()):
                 lines.append(f'monitor_checks_total{{service="{service}",status="{status}"}} {count}')
+            if self.current_status:
+                lines.append(
+                    "# HELP monitor_service_status One-hot service status gauge "
+                    "(1 for current status, 0 for all other statuses)."
+                )
+                lines.append("# TYPE monitor_service_status gauge")
+                for service, active_status in sorted(self.current_status.items()):
+                    for candidate in SERVICE_STATUSES:
+                        value = 1 if candidate == active_status else 0
+                        lines.append(
+                            f'monitor_service_status{{service="{service}",status="{candidate}"}} {value}'
+                        )
             for service, count in sorted(self.failures.items()):
                 lines.append(f'monitor_consecutive_failures{{service="{service}"}} {count}')
             for service, samples in sorted(self.latencies.items()):
@@ -133,7 +162,7 @@ class HistoryStore:
         self.path = path
         self.retention_days = retention_days
         self._lock = threading.Lock()
-        with sqlite3.connect(path) as conn:
+        with closing(sqlite3.connect(path)) as conn, conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS checks (
@@ -157,29 +186,29 @@ class HistoryStore:
             )
 
     def record_check(self, service: str, status: str, latency: float, failures: int, detail: str) -> None:
-        with self._lock, sqlite3.connect(self.path) as conn:
+        with self._lock, closing(sqlite3.connect(self.path)) as conn, conn:
             conn.execute(
                 "INSERT INTO checks(timestamp,service,status,latency_ms,consecutive_failures,detail) VALUES(?,?,?,?,?,?)",
                 (utc_now(), service, status, latency, failures, detail),
             )
 
     def record_transition(self, service: str, event: str, status: str, detail: str) -> None:
-        with self._lock, sqlite3.connect(self.path) as conn:
+        with self._lock, closing(sqlite3.connect(self.path)) as conn, conn:
             conn.execute(
                 "INSERT INTO transitions(timestamp,service,event,status,detail) VALUES(?,?,?,?,?)",
                 (utc_now(), service, event, status, detail),
             )
 
     def prune(self) -> None:
-        cutoff = datetime.now(timezone.utc).timestamp() - (self.retention_days * 86400)
-        cutoff_text = datetime.fromtimestamp(cutoff, timezone.utc).isoformat(timespec="seconds")
-        with self._lock, sqlite3.connect(self.path) as conn:
+        cutoff = datetime.now(UTC).timestamp() - (self.retention_days * 86400)
+        cutoff_text = datetime.fromtimestamp(cutoff, UTC).isoformat(timespec="seconds")
+        with self._lock, closing(sqlite3.connect(self.path)) as conn, conn:
             conn.execute("DELETE FROM checks WHERE timestamp < ?", (cutoff_text,))
             conn.execute("DELETE FROM transitions WHERE timestamp < ?", (cutoff_text,))
 
     def recent(self, limit: int = 100) -> dict[str, Any]:
         limit = max(1, min(limit, 1000))
-        with self._lock, sqlite3.connect(self.path) as conn:
+        with self._lock, closing(sqlite3.connect(self.path)) as conn:
             conn.row_factory = sqlite3.Row
             checks = [dict(row) for row in conn.execute(
                 "SELECT * FROM checks ORDER BY id DESC LIMIT ?", (limit,)
@@ -189,32 +218,67 @@ class HistoryStore:
             )]
         return {"checks": checks, "transitions": transitions}
 
+    def close(self) -> None:
+        return None
+
 
 class PostgresHistoryStore:
-    def __init__(self, database_url: str) -> None:
-        if psycopg is None:
-            raise RuntimeError("PostgreSQL support requires the 'psycopg' package")
+    def __init__(
+        self,
+        database_url: str,
+        *,
+        min_size: int = 1,
+        max_size: int = 4,
+        timeout: float = 5.0,
+        pool_factory: Any = None,
+    ) -> None:
+        if not database_url or not database_url.strip():
+            raise ValueError("DATABASE_URL must be non-empty for PostgreSQL mode")
+        if min_size < 1 or max_size < min_size:
+            raise ValueError("Pool sizes must satisfy 1 <= min_size <= max_size")
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("Pool timeout must be a positive finite number")
+        if pool_factory is None:
+            if psycopg is None or ConnectionPool is None:
+                raise RuntimeError(
+                    "PostgreSQL support requires 'psycopg' and 'psycopg_pool' "
+                    "(install psycopg[binary,pool])"
+                )
+            pool_factory = ConnectionPool
         self.database_url = database_url
-        with psycopg.connect(database_url) as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
+        self._pool = pool_factory(
+            conninfo=database_url,
+            min_size=min_size,
+            max_size=max_size,
+            timeout=timeout,
+            open=True,
+        )
+        try:
+            self._verify_schema()
+        except Exception:
+            self.close()
+            raise
+
+    def _verify_schema(self) -> None:
+        with self._pool.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
                     SELECT EXISTS (
                         SELECT FROM information_schema.tables
                         WHERE table_name = 'checks'
                     )
                     """
-                )
-                checks_exists = cur.fetchone()[0]
-                cur.execute(
-                    """
+            )
+            checks_exists = cur.fetchone()[0]
+            cur.execute(
+                """
                     SELECT EXISTS (
                         SELECT FROM information_schema.tables
                         WHERE table_name = 'transitions'
                     )
                     """
-                )
-                transitions_exists = cur.fetchone()[0]
+            )
+            transitions_exists = cur.fetchone()[0]
         if not checks_exists or not transitions_exists:
             raise RuntimeError(
                 "PostgreSQL schema is missing; apply migrations/001_init.sql "
@@ -222,45 +286,97 @@ class PostgresHistoryStore:
             )
 
     def record_check(self, service: str, status: str, latency: float, failures: int, detail: str) -> None:
-        with psycopg.connect(self.database_url) as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "INSERT INTO checks(timestamp,service,status,latency_ms,consecutive_failures,detail) VALUES(%s,%s,%s,%s,%s,%s)",
-                    (utc_now(), service, status, latency, failures, detail),
-                )
+        with self._pool.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO checks(timestamp,service,status,latency_ms,consecutive_failures,detail) VALUES(%s,%s,%s,%s,%s,%s)",
+                (utc_now(), service, status, latency, failures, detail),
+            )
 
     def record_transition(self, service: str, event: str, status: str, detail: str) -> None:
-        with psycopg.connect(self.database_url) as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "INSERT INTO transitions(timestamp,service,event,status,detail) VALUES(%s,%s,%s,%s)",
-                    (utc_now(), service, event, status, detail),
-                )
+        with self._pool.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO transitions(timestamp,service,event,status,detail) VALUES(%s,%s,%s,%s,%s)",
+                (utc_now(), service, event, status, detail),
+            )
 
     def recent(self, limit: int = 100) -> dict[str, Any]:
         limit = max(1, min(limit, 1000))
-        with psycopg.connect(self.database_url) as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT id,timestamp,service,status,latency_ms,consecutive_failures,detail FROM checks ORDER BY id DESC LIMIT %s",
-                    (limit,),
-                )
-                checks = [
-                    dict(zip(("id", "timestamp", "service", "status", "latency_ms", "consecutive_failures", "detail"), row))
-                    for row in cur.fetchall()
-                ]
-                cur.execute(
-                    "SELECT id,timestamp,service,event,status,detail FROM transitions ORDER BY id DESC LIMIT %s",
-                    (limit,),
-                )
-                transitions = [
-                    dict(zip(("id", "timestamp", "service", "event", "status", "detail"), row))
-                    for row in cur.fetchall()
-                ]
+        with self._pool.connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id,timestamp,service,status,latency_ms,consecutive_failures,detail FROM checks ORDER BY id DESC LIMIT %s",
+                (limit,),
+            )
+            checks = [
+                dict(zip(("id", "timestamp", "service", "status", "latency_ms", "consecutive_failures", "detail"), row, strict=True))
+                for row in cur.fetchall()
+            ]
+            cur.execute(
+                "SELECT id,timestamp,service,event,status,detail FROM transitions ORDER BY id DESC LIMIT %s",
+                (limit,),
+            )
+            transitions = [
+                dict(zip(("id", "timestamp", "service", "event", "status", "detail"), row, strict=True))
+                for row in cur.fetchall()
+            ]
         return {"checks": checks, "transitions": transitions}
 
     def prune(self) -> None:
         return None
+
+    def close(self) -> None:
+        if self._pool is not None:
+            self._pool.close()
+            self._pool = None
+
+
+def create_history_store(
+    *,
+    database_url: str,
+    database_path: Path,
+    retention_days: int,
+    status_auth_user: str = "",
+    status_auth_password: str = "",
+    postgres_factory: Any = PostgresHistoryStore,
+) -> HistoryStore | PostgresHistoryStore:
+    """Create cloud PostgreSQL or local SQLite history storage without silent fallback."""
+    cleaned_url = database_url.strip()
+    if cleaned_url:
+        missing = []
+        if not status_auth_user.strip():
+            missing.append("STATUS_AUTH_USER")
+        if not status_auth_password.strip():
+            missing.append("STATUS_AUTH_PASSWORD")
+        if missing:
+            raise ValueError(
+                "Cloud DATABASE_URL mode requires STATUS_AUTH_USER and "
+                "STATUS_AUTH_PASSWORD"
+            )
+        return postgres_factory(cleaned_url)
+    store = HistoryStore(database_path, retention_days)
+    store.prune()
+    return store
+
+
+class ShutdownController:
+    """Coordinates immediate, testable shutdown for SIGTERM/SIGINT handling."""
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+        self.signal_number: int | None = None
+
+    @property
+    def stopping(self) -> bool:
+        return self._event.is_set()
+
+    def request_stop(self, signum: int | None = None, _frame: Any = None) -> None:
+        if self.signal_number is None and signum is not None:
+            self.signal_number = signum
+        self._event.set()
+
+    def wait(self, timeout_seconds: float) -> bool:
+        if timeout_seconds <= 0:
+            return self.stopping
+        return self._event.wait(timeout=timeout_seconds)
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -516,7 +632,7 @@ class JsonlLogger:
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def update_heartbeat(path: Path) -> None:
@@ -588,18 +704,19 @@ class DedicatedServer:
         self.basic_auth_user = basic_auth_user
         self.basic_auth_password = basic_auth_password
         self._thread: threading.Thread | None = None
+        self._server: ThreadingHTTPServer | None = None
 
     def _authorized(self, headers: Any) -> bool:
         if not self.basic_auth_user:
             return True
-        expected = f"{self.basic_auth_user}:{self.basic_auth_password}".encode("utf-8")
+        expected = f"{self.basic_auth_user}:{self.basic_auth_password}".encode()
         authorization = headers.get("Authorization", "")
         scheme, _, encoded = authorization.partition(" ")
         if scheme.lower() != "basic":
             return False
         try:
             provided = base64.b64decode(encoded.strip(), validate=True)
-        except Exception:
+        except ValueError:
             return False
         return hmac.compare_digest(provided, expected)
 
@@ -663,12 +780,24 @@ class DedicatedServer:
                 self.send_error(404)
 
         server = ThreadingHTTPServer(("0.0.0.0", self.port), Handler)
+        self._server = server
 
         def serve() -> None:
             server.serve_forever(poll_interval=0.5)
 
         self._thread = threading.Thread(target=serve, name="dedicated-http", daemon=True)
         self._thread.start()
+
+    def stop(self, timeout_seconds: float = 5.0) -> None:
+        server = self._server
+        self._server = None
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        thread = self._thread
+        self._thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=timeout_seconds)
 
 
 def run_monitor() -> None:
@@ -693,45 +822,35 @@ def run_monitor() -> None:
     logger = JsonlLogger(log_path)
     states = {service.name: ServiceState() for service in services}
     metrics = Metrics()
-    database_url = os.getenv("DATABASE_URL", "").strip()
-    if database_url:
-        missing = [
-            name
-            for name in ("STATUS_AUTH_USER", "STATUS_AUTH_PASSWORD")
-            if not os.getenv(name, "").strip()
-        ]
-        if missing:
-            raise ValueError(
-                "Cloud DATABASE_URL mode requires STATUS_AUTH_USER and "
-                "STATUS_AUTH_PASSWORD"
-            )
-    if database_url:
-        history = PostgresHistoryStore(database_url)
-    else:
-        history = HistoryStore(database_path, retention_days)
-        history.prune()
+    status_auth_user = os.getenv("STATUS_AUTH_USER", "").strip()
+    status_auth_password = os.getenv("STATUS_AUTH_PASSWORD", "").strip()
+    history = create_history_store(
+        database_url=os.getenv("DATABASE_URL", ""),
+        database_path=database_path,
+        retention_days=retention_days,
+        status_auth_user=status_auth_user,
+        status_auth_password=status_auth_password,
+    )
     alerts = AlertManager(os.getenv("ALERT_WEBHOOK_URL", "").strip(), cooldown)
-    DedicatedServer(
+    metrics_server = DedicatedServer(
         metrics_port,
         metrics=metrics,
         basic_auth_user=os.getenv("METRICS_AUTH_USER", "").strip(),
         basic_auth_password=os.getenv("METRICS_AUTH_PASSWORD", "").strip(),
-    ).start()
-    DedicatedServer(
+    )
+    status_server = DedicatedServer(
         status_port,
         states=states,
         history=history,
-        basic_auth_user=os.getenv("STATUS_AUTH_USER", "").strip(),
-        basic_auth_password=os.getenv("STATUS_AUTH_PASSWORD", "").strip(),
-    ).start()
-    stopping = False
+        basic_auth_user=status_auth_user,
+        basic_auth_password=status_auth_password,
+    )
+    metrics_server.start()
+    status_server.start()
+    shutdown = ShutdownController()
 
-    def request_stop(_signum: int, _frame: Any) -> None:
-        nonlocal stopping
-        stopping = True
-
-    signal.signal(signal.SIGTERM, request_stop)
-    signal.signal(signal.SIGINT, request_stop)
+    signal.signal(signal.SIGTERM, shutdown.request_stop)
+    signal.signal(signal.SIGINT, shutdown.request_stop)
     logger.write({
         "timestamp": utc_now(),
         "event": "monitor_started",
@@ -744,7 +863,7 @@ def run_monitor() -> None:
             max_workers=len(services),
             thread_name_prefix="health-check",
         ) as executor:
-            while not stopping:
+            while not shutdown.stopping:
                 cycle_started = time.monotonic()
                 futures = {
                     service.name: executor.submit(
@@ -755,9 +874,9 @@ def run_monitor() -> None:
                     for service in services
                 }
                 for service in services:
-                    if stopping:
-                        break
                     result = futures[service.name].result()
+                    if shutdown.stopping:
+                        continue
                     new_state, transition = evaluate_result(
                         states[service.name],
                         result,
@@ -812,14 +931,22 @@ def run_monitor() -> None:
                             "consecutive_failures": new_state.consecutive_failures,
                             "detail": result.detail,
                         })
-                metrics.record_cycle()
-                update_heartbeat(heartbeat_path)
+                if not shutdown.stopping:
+                    metrics.record_cycle()
+                    update_heartbeat(heartbeat_path)
                 elapsed = time.monotonic() - cycle_started
                 sleep_seconds = max(0.0, thresholds.check_interval_seconds - elapsed)
-                if sleep_seconds > 0 and not stopping:
-                    time.sleep(sleep_seconds)
+                if sleep_seconds > 0 and not shutdown.stopping:
+                    shutdown.wait(sleep_seconds)
     finally:
-        logger.write({"timestamp": utc_now(), "event": "monitor_stopped"})
+        metrics_server.stop()
+        status_server.stop()
+        history.close()
+        logger.write({
+            "timestamp": utc_now(),
+            "event": "monitor_stopped",
+            "signal": shutdown.signal_number,
+        })
         logger.close()
 
 

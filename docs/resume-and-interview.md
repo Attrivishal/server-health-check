@@ -1,30 +1,91 @@
-# Resume-ready summary
+# Resume & Interview Guide
 
-## Project summary
+> **Truthfulness note:** All verified metrics below come from **local synthetic
+> fault-injection testing**—not production traffic, real uptime SLAs, live AWS
+> deployments, or observed GitHub Actions passes.
 
-Built and validated a containerized service-monitoring platform with concurrent
-HTTP/TCP probes, startup/failure/recovery semantics, SQLite and PostgreSQL
-persistence modes, Prometheus-compatible metrics, webhook alerting, authenticated
-status surfaces, Docker Compose local execution, and reference AWS ECS/RDS/ALB
-Terraform foundation. AWS deployment is not claimed.
+## Project Summary
 
-## Example truthful bullets
+Built and validated **Server Health Check**, a containerized noise-resistant
+synthetic health and SLO monitoring prototype with concurrent HTTP/TCP probes,
+startup-grace and post-recovery state semantics, SQLite and pooled PostgreSQL
+persistence modes, Prometheus/Grafana observability configs, graceful `SIGTERM`
+shutdown, DevSecOps CI workflow definitions, and hardened AWS ECS/RDS/ALB
+Terraform source (not deployed).
 
-- Built a containerized health-monitoring platform with concurrent HTTP/TCP
-  probes, startup grace, sustained-failure, recovery, and post-recovery detection.
-- Added PostgreSQL/SQLite persistence modes, Prometheus-compatible observability,
-  webhook alert hooks, and authenticated status/metrics endpoints.
-- Added Docker Compose foundations and reference AWS ECS/RDS/ALB Terraform files;
-  AWS deployment and cloud readiness are not claimed.
-- Automated unit/static/Compose checks and documented local operations, threat,
-  future AWS planning, cost estimates, cleanup, and operations runbooks.
+## Truthful Resume Bullets (Cloud / DevOps / SRE)
 
-## Interview prompts
+- Engineered a containerized Python synthetic health-monitoring platform with
+  concurrent HTTP/TCP probes, a 6-state lifecycle (`unknown`, `starting`,
+  `healthy`, `degraded`, `suspect`, `unhealthy`), alert cooldown deduplication,
+  and one-hot Prometheus status metrics (`monitor_service_status{service,status}`).
+- Implemented dual persistence with local SQLite and fail-fast PostgreSQL
+  (`psycopg_pool.ConnectionPool`, verified import in container build) that
+  refuses silent fallback to SQLite in cloud mode; added event-driven graceful
+  `SIGTERM`/`SIGINT` shutdown (`0.6s` container stop in local Docker verification).
+- Automated bounded fault-injection verification (`scripts/scenario_smoke.sh`)
+  exercising `ready -> unhealthy -> recovered -> post-recovery unhealthy`
+  transitions alongside `32` passing Python unit tests and optional
+  Prometheus/Grafana Compose observability provisioning.
+- Authored DevSecOps CI pipelines (`ruff`, `trivy` container/Terraform scans
+  with SARIF upload, `tflint`, `terraform fmt/validate`) plus a manual-only,
+  non-root GitHub OIDC ECR template, and hardened AWS ECS/RDS/ALB Terraform
+  source (immutable ECR tags, lifecycle policy, remote S3 backend template, and
+  optional disabled-by-default CloudWatch alarms, SNS alerts, and `$25` budget).
 
-- Why ECS Fargate/RDS/ALB for a small portfolio workload?
-- How do startup grace and first-ready versus recovered differ?
-- How would you make alert delivery durable?
-- How would you move basic auth to a managed identity provider?
-- What fails first under probe volume growth, and how would you scale?
-- What is intentionally not enterprise-ready (HA, multi-region, Kubernetes,
-  multi-tenancy)?
+## Interview Questions & Strong Answers
+
+### 1. What is alert fatigue, and how does this project reduce it?
+Naive monitors fire an alert on the first failed probe, flooding on-call teams
+during deploys and transient blips. This monitor combines **startup grace**,
+**consecutive-failure thresholds** (`suspect` before `unhealthy`), **explicit
+state transitions**, and **alert cooldown deduplication** (`ALERT_COOLDOWN_SECONDS`).
+
+### 2. Why distinguish startup grace from post-recovery outages?
+On first boot, an app may legitimately need 15s to warm up. Once `ever_healthy`
+is `true`, the app has proven it can serve traffic—so a later outage must NOT
+restart the grace timer. It goes straight to normal failure counting (`suspect`
+→ `unhealthy`).
+
+### 3. How does `ready` differ from `recovered`?
+`ready` fires once when a service transitions from never-healthy to healthy.
+`recovered` fires when a previously healthy service returns from `suspect`,
+`unhealthy`, or `degraded` back to `healthy` and resets `consecutive_failures`.
+
+### 4. Why track probe freshness (`monitor_probe_freshness_seconds`)?
+A silent monitor looks just like a green monitor if you only alert on failures.
+Freshness exposes "how many seconds since the last check completed" so you can
+detect a stuck thread or crashed monitor.
+
+### 5. How is silent latency degradation separated from availability failure?
+A `200 OK` that exceeds `max_latency_ms` succeeds at the protocol level and is
+classified as `degraded` (not `unhealthy`). Timeouts and wrong HTTP codes are
+availability failures that increment `consecutive_failures`.
+
+### 6. Why add `psycopg_pool.ConnectionPool` instead of opening a connection per write?
+Opening a new TCP/TLS/authenticated Postgres connection on every check adds
+latency and risks exhausting DB connections as target counts grow. A bounded pool
+(`min_size`/`max_size`) reuses connections safely with `with pool.connection()`
+transaction handling and closes cleanly on shutdown.
+
+### 7. Why is graceful shutdown important on ECS Fargate?
+When ECS replaces a task, it sends `SIGTERM` before forcing `SIGKILL`. Using a
+`threading.Event`-backed `ShutdownController` wakes the monitor immediately
+(`0.6s` vs. waiting up to `9s`), finishes in-flight probes, stops HTTP servers,
+drains the DB pool, and logs `monitor_stopped`.
+
+### 8. How do you roll back a bad release safely?
+Because ECR uses `image_tag_mutability = "IMMUTABLE"`, every build has a unique
+tag (`sha-...` / `v*`). Rollback means pinning the previous verified immutable
+image tag and checking database migration compatibility before reverting code.
+
+### 9. What breaks first at scale, and what are the trade-offs?
+- **Single-process thread pool & in-memory latency slices:** For thousands of
+  targets, split probing across stateless workers with a queue and move
+  percentile aggregation to Prometheus histograms/Mimir.
+- **Best-effort webhooks:** Move alert dispatch to an SQS/SNS outbox with retry
+  and dead-letter queues for durability.
+- **Basic Auth on `/api/status`:** Replace with OIDC/SSO behind an identity-aware
+  proxy or API gateway.
+- **Intentionally out of scope:** Kubernetes, HA/multi-region probes, and
+  multi-tenancy—kept simple to avoid over-engineering a single-service prototype.

@@ -1,12 +1,27 @@
-name: Python tests
+name: CI and DevSecOps
 
 on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+env:
+  # Explicit Trivy policy: fail CI on HIGH/CRITICAL findings.
+  # ignore-unfixed is enabled for container image scans only to avoid failing on
+  # upstream OS packages with no available patch; accepted unfixed risk must be
+  # reviewed periodically via the uploaded report artifact.
+  TRIVY_SEVERITY: "HIGH,CRITICAL"
+  TRIVY_EXIT_CODE: "1"
+
+# Supply-chain note: third-party actions use explicit release tags below rather
+# than unverified commit SHAs. Pin to verified full SHAs during org hardening.
 jobs:
   unit-tests:
+    name: Unit tests & compile check
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -14,44 +29,83 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Compile Python sources
+        run: python -m compileall -q src test_support tests
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
 
-  compose-smoke:
+  ruff-lint:
+    name: Ruff lint (src/ and tests/)
     runs-on: ubuntu-latest
-    needs: unit-tests
+    timeout-minutes: 5
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-      - name: Compose configuration
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned Ruff
+        run: python -m pip install --no-cache-dir "ruff==0.17.8"
+      - name: Run Ruff check
+        run: ruff --version && ruff check --no-cache --config pyproject.toml src tests
+
+  compose-config:
+    name: Docker Compose config validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Validate base Compose config
         run: docker compose config -q
-      - name: Build and start
+      - name: Validate observability profile Compose config
+        run: docker compose --profile observability config -q
+
+  compose-smoke:
+    name: Docker Compose smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [unit-tests, compose-config]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Build and start base stack
         run: docker compose up -d --build
-      - name: Wait for monitor health
+      - name: Wait for monitor health (bounded)
         run: |
           for i in $(seq 1 30); do
             monitor_id=$(docker compose ps -q monitor)
-            if [ -z "$monitor_id" ]; then sleep 2; continue; fi
-            status=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$monitor_id" || true)
-            if [ "$status" = "healthy" ]; then exit 0; fi
+            if [ -n "$monitor_id" ]; then
+              health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$monitor_id" || true)
+              if [ "$health" = "healthy" ]; then
+                echo "monitor became healthy on attempt $i"
+                exit 0
+              fi
+            fi
             sleep 2
           done
+          echo "::error::monitor container did not reach healthy state within bounded wait (60s)"
           docker compose ps
           docker compose logs --no-color
           exit 1
-      - name: Verify endpoints and logs
+      - name: Verify endpoints, metrics contract, and logs
         run: |
-          curl -fsS http://127.0.0.1:9090/metrics | grep 'monitor_check_cycles_total'
-          curl -fsS http://127.0.0.1:8088/api/status | grep '"services"'
-          docker compose logs --no-color monitor | grep 'monitor_started'
-          docker compose logs --no-color monitor | grep 'service_check'
+          curl -fsS http://127.0.0.1:9090/metrics | grep -q 'monitor_check_cycles_total'
+          curl -fsS http://127.0.0.1:9090/metrics | grep -q 'monitor_service_status'
+          curl -fsS http://127.0.0.1:8088/health | grep -q '"status":"ok"'
+          curl -fsS http://127.0.0.1:8088/api/status | grep -q '"services"'
+          docker compose logs --no-color monitor | grep -q 'monitor_started'
+          docker compose logs --no-color monitor | grep -q 'service_check'
       - name: Tear down
         if: always()
-        run: docker compose down -v
+        run: docker compose down -v --remove-orphans
 
   scenario-smoke:
+    name: Bounded fault/recovery scenario smoke
     runs-on: ubuntu-latest
-    needs: unit-tests
+    timeout-minutes: 15
+    needs: [unit-tests, compose-config]
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -59,10 +113,55 @@ jobs:
         run: bash scripts/scenario_smoke.sh
       - name: Tear down
         if: always()
-        run: docker compose down -v
+        run: docker compose down -v --remove-orphans
+
+  trivy-container-scan:
+    name: Trivy container image scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [unit-tests]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Build monitor Docker image
+        run: docker build -t server-health-check-monitor:ci .
+      - name: Set up Trivy
+        uses: aquasecurity/setup-trivy@v0.3.1
+        with:
+          version: v0.77.0
+      - name: "Generate Trivy image SARIF report (report generation)"
+        uses: aquasecurity/trivy-action@v0.32.0
+        with:
+          skip-setup-trivy: true
+          image-ref: server-health-check-monitor:ci
+          scan-type: image
+          format: sarif
+          output: trivy-image-results.sarif
+          severity: ${{ env.TRIVY_SEVERITY }}
+          exit-code: "0"
+          ignore-unfixed: true
+      - name: Upload Trivy image SARIF artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-image-sarif
+          path: trivy-image-results.sarif
+          if-no-files-found: warn
+      - name: "Enforce Trivy image policy (fail on HIGH,CRITICAL unignored CVEs)"
+        uses: aquasecurity/trivy-action@v0.32.0
+        with:
+          skip-setup-trivy: true
+          image-ref: server-health-check-monitor:ci
+          scan-type: image
+          format: table
+          severity: ${{ env.TRIVY_SEVERITY }}
+          exit-code: ${{ env.TRIVY_EXIT_CODE }}
+          ignore-unfixed: true
 
   terraform-validation:
+    name: Terraform fmt & validate
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -73,9 +172,63 @@ jobs:
       - name: Format check
         working-directory: infra/aws
         run: terraform fmt -check
-      - name: Initialize
+      - name: Initialize (no backend, no AWS creds)
         working-directory: infra/aws
         run: terraform init -backend=false
       - name: Validate
         working-directory: infra/aws
         run: terraform validate
+
+  tflint:
+    name: TFLint (infra/aws)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up TFLint
+        uses: terraform-linters/setup-tflint@v4
+      - name: Initialize TFLint plugins
+        working-directory: infra/aws
+        run: tflint --init
+      - name: Run TFLint
+        working-directory: infra/aws
+        run: tflint --format=compact
+
+  trivy-terraform-scan:
+    name: Trivy Terraform misconfiguration scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Trivy
+        uses: aquasecurity/setup-trivy@v0.3.1
+        with:
+          version: v0.77.0
+      - name: "Generate Trivy Terraform SARIF report"
+        uses: aquasecurity/trivy-action@v0.32.0
+        with:
+          skip-setup-trivy: true
+          scan-type: config
+          scan-ref: infra/aws
+          format: sarif
+          output: trivy-terraform-results.sarif
+          severity: ${{ env.TRIVY_SEVERITY }}
+          exit-code: "0"
+      - name: Upload Trivy Terraform SARIF artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-terraform-sarif
+          path: trivy-terraform-results.sarif
+          if-no-files-found: warn
+      - name: "Enforce Trivy Terraform policy (fail on HIGH,CRITICAL)"
+        uses: aquasecurity/trivy-action@v0.32.0
+        with:
+          skip-setup-trivy: true
+          scan-type: config
+          scan-ref: infra/aws
+          format: table
+          severity: ${{ env.TRIVY_SEVERITY }}
+          exit-code: ${{ env.TRIVY_EXIT_CODE }}

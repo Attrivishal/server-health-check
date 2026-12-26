@@ -1,0 +1,104 @@
+# AWS ECS OIDC deployment template (manual, not enabled)
+#
+# Status: TEMPLATE ONLY — NOT an active ECS deployment workflow.
+# This workflow builds and pushes an immutable image tag to ECR and intentionally
+# stops before mutating ECS. It has NOT been executed against live AWS.
+# Do NOT add long-lived AWS access keys to GitHub Secrets.
+#
+# Required GitHub Environment (`aws-deploy`) configuration before running:
+#   Variables:
+#     - AWS_REGION               (e.g. us-east-1)
+#     - AWS_DEPLOY_ROLE_ARN      (non-root IAM role ARN trusting GitHub OIDC)
+#     - ECR_REPOSITORY_NAME      (e.g. server-health-check-dev)
+#     - ECS_CLUSTER_NAME         (e.g. server-health-check-dev)
+#     - ECS_SERVICE_NAME         (e.g. server-health-check-dev)
+#     - ECS_CONTAINER_NAME       (default: monitor)
+#
+# Required IAM trust policy condition:
+#   token.actions.githubusercontent.com:sub = repo:Attrivishal/server-health-check:environment:aws-deploy
+#   token.actions.githubusercontent.com:aud = sts.amazonaws.com
+
+name: AWS ECS OIDC deployment template (manual, not enabled)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_deploy:
+        description: "Type DEPLOY to confirm running this template (builds/pushes ECR image only)"
+        required: true
+        type: string
+        default: "NO"
+      image_tag:
+        description: "Immutable image tag to push (defaults to git short SHA if blank)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  build-push-ecr-template:
+    name: Build and push image to ECR (template stops before ECS update)
+    if: ${{ github.event.inputs.confirm_deploy == 'DEPLOY' && vars.AWS_DEPLOY_ROLE_ARN != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: aws-deploy
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate required environment variables
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          ECR_REPOSITORY_NAME: ${{ vars.ECR_REPOSITORY_NAME }}
+          ECS_CLUSTER_NAME: ${{ vars.ECS_CLUSTER_NAME }}
+          ECS_SERVICE_NAME: ${{ vars.ECS_SERVICE_NAME }}
+        run: |
+          for var_name in AWS_REGION AWS_DEPLOY_ROLE_ARN ECR_REPOSITORY_NAME ECS_CLUSTER_NAME ECS_SERVICE_NAME; do
+            if [ -z "${!var_name}" ]; then
+              echo "::error::Missing required GitHub environment variable: ${var_name}"
+              exit 1
+            fi
+          done
+          if echo "$AWS_DEPLOY_ROLE_ARN" | grep -q ':root$'; then
+            echo "::error::Refusing to run with a root ARN."
+            exit 1
+          fi
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push immutable Docker image
+        id: build-image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY_NAME }}
+          REQUESTED_TAG: ${{ github.event.inputs.image_tag }}
+        run: |
+          IMAGE_TAG="${REQUESTED_TAG:-$(git rev-parse --short=12 HEAD)}"
+          IMAGE_URI="${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+          docker build -t "$IMAGE_URI" .
+          docker push "$IMAGE_URI"
+          echo "image_uri=${IMAGE_URI}" >> "$GITHUB_OUTPUT"
+
+      - name: Stop before ECS mutation (template placeholder)
+        env:
+          ECS_CLUSTER_NAME: ${{ vars.ECS_CLUSTER_NAME }}
+          ECS_SERVICE_NAME: ${{ vars.ECS_SERVICE_NAME }}
+          ECS_CONTAINER_NAME: ${{ vars.ECS_CONTAINER_NAME || 'monitor' }}
+          IMAGE_URI: ${{ steps.build-image.outputs.image_uri }}
+        run: |
+          echo "Built and pushed image URI: ${IMAGE_URI}"
+          echo "Template intentionally stops here — ECS task definition rendering, update, wait-for-stability, and rollback are NOT implemented yet."
+          echo "Target placeholders: cluster='${ECS_CLUSTER_NAME}', service='${ECS_SERVICE_NAME}', container='${ECS_CONTAINER_NAME}'."
+          exit 0

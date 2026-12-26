@@ -14,12 +14,15 @@ wait_for_log_event() {
     matches=$(printf '%s\n' "$logs" | grep "\"event\": \"${event}\"" |
       { if [ -n "$service" ]; then grep "\"service\": \"${service}\""; else cat; fi; } || true)
     if [ -n "$matches" ]; then
-      echo "observed event=${event} timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      echo "observed event=${event} service=${service:-any} timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
       printf '%s\n' "$matches" | tail -1
       return 0
     fi
     sleep 1
   done
+  echo "::error::timed out waiting for event='${event}' service='${service:-any}' after ${timeout_seconds}s" >&2
+  docker compose ps >&2 || true
+  docker compose logs --no-color monitor 2>&1 | tail -n 40 >&2 || true
   return 1
 }
 
@@ -27,7 +30,7 @@ restore_normal() {
   unset SLOWWEB_NEVER_READY SLOWWEB_STARTUP_DELAY_SECONDS TEST_CONTROL_ENABLED
   docker compose up -d --force-recreate slowweb monitor >/dev/null 2>&1 || true
 }
-trap 'restore_normal; docker compose down -v >/dev/null 2>&1 || true' EXIT
+trap 'restore_normal; docker compose down -v --remove-orphans >/dev/null 2>&1 || true' EXIT
 
 SLOWWEB_NEVER_READY=false SLOWWEB_STARTUP_DELAY_SECONDS=15 TEST_CONTROL_ENABLED=true \
   docker compose up -d --force-recreate slowweb monitor
