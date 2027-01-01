@@ -1263,6 +1263,48 @@ class NetworkCheckTests(unittest.TestCase):
             "postgresql://healthcheck:p%40ss%2Fword@rds.internal:5432/healthcheck?sslmode=require",
         )
 
+    def test_status_api_exposes_sanitized_targets_and_thresholds(self):
+        from urllib.request import urlopen
+
+        with tempfile.TemporaryDirectory() as tmp:
+            history = HistoryStore(Path(tmp) / "history.sqlite3", retention_days=7)
+            svc = Service(
+                "secret-api",
+                "http",
+                750,
+                url="https://user:supersecret@api.example.com:8443/health",
+                expected_status=200,
+                startup_grace_seconds=15,
+            )
+            thresholds = Thresholds(
+                check_interval_seconds=9,
+                timeout_seconds=2,
+                max_consecutive_failures=2,
+            )
+            states = {"secret-api": ServiceState(status="healthy", ever_healthy=True)}
+            server = DedicatedServer(
+                0,
+                states=states,
+                history=history,
+                services=[svc],
+                thresholds=thresholds,
+            )
+            server.start()
+            try:
+                port = server._server.server_port
+                with urlopen(f"http://127.0.0.1:{port}/api/status", timeout=2) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(
+                    data["services"]["secret-api"]["target"],
+                    "https://api.example.com:8443/health",
+                )
+                self.assertNotIn("supersecret", json.dumps(data))
+                self.assertEqual(data["services"]["secret-api"]["max_latency_ms"], 750)
+                self.assertEqual(data["thresholds"]["check_interval_seconds"], 9)
+            finally:
+                server.stop()
+                history.close()
+
 
 if __name__ == "__main__":
     unittest.main()

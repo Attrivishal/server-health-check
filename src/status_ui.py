@@ -19,6 +19,7 @@ DASHBOARD_HTML = """<!doctype html>
       --bg: light-dark(#f6f8fa, #0d1117);
       --surface: light-dark(#ffffff, #161b22);
       --surface-subtle: light-dark(#f3f4f6, #1c2128);
+      --surface-hover: light-dark(#f0f3f6, #21262d);
       --border: light-dark(#d0d7de, #30363d);
       --text: light-dark(#1f2328, #e6edf3);
       --muted: light-dark(#59636e, #8b949e);
@@ -56,7 +57,7 @@ DASHBOARD_HTML = """<!doctype html>
 
     .topbar-inner,
     .container {
-      max-width: 1040px;
+      max-width: 1120px;
       margin: 0 auto;
       padding: 0 20px;
     }
@@ -76,6 +77,7 @@ DASHBOARD_HTML = """<!doctype html>
       display: flex;
       align-items: center;
       gap: 10px;
+      flex-wrap: wrap;
     }
 
     .brand h1 {
@@ -91,6 +93,7 @@ DASHBOARD_HTML = """<!doctype html>
       gap: 6px;
       font-size: 12px;
       color: var(--muted);
+      font-family: var(--mono);
     }
 
     .dot {
@@ -100,6 +103,7 @@ DASHBOARD_HTML = """<!doctype html>
       background: var(--ok);
     }
 
+    .dot.stale { background: var(--warn); }
     .dot.error { background: var(--err); }
 
     .actions {
@@ -130,11 +134,11 @@ DASHBOARD_HTML = """<!doctype html>
     }
 
     .container {
-      padding-top: 24px;
+      padding-top: 20px;
       padding-bottom: 48px;
       display: flex;
       flex-direction: column;
-      gap: 20px;
+      gap: 18px;
     }
 
     .status-banner {
@@ -162,12 +166,12 @@ DASHBOARD_HTML = """<!doctype html>
     }
 
     .banner-summary {
-      font-size: 13px;
+      font-size: 12px;
       color: var(--muted);
       font-family: var(--mono);
     }
 
-    .error-banner {
+    .alert-banner {
       display: none;
       padding: 10px 14px;
       border-radius: 6px;
@@ -177,7 +181,13 @@ DASHBOARD_HTML = """<!doctype html>
       font-size: 13px;
     }
 
-    .error-banner.show { display: block; }
+    .alert-banner.warn {
+      border-color: var(--warn);
+      background: var(--warn-bg);
+      color: var(--warn);
+    }
+
+    .alert-banner.show { display: block; }
 
     .section {
       background: var(--surface);
@@ -186,8 +196,12 @@ DASHBOARD_HTML = """<!doctype html>
       overflow: hidden;
     }
 
+    .section.incidents {
+      border-color: var(--err);
+    }
+
     .section-head {
-      padding: 12px 16px;
+      padding: 10px 16px;
       background: var(--surface-subtle);
       border-bottom: 1px solid var(--border);
       display: flex;
@@ -201,12 +215,68 @@ DASHBOARD_HTML = """<!doctype html>
       margin: 0;
       font-size: 14px;
       font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
     }
 
     .section-meta {
       font-size: 12px;
       color: var(--muted);
       font-family: var(--mono);
+    }
+
+    .incident-row {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .incident-row:last-child { border-bottom: 0; }
+
+    .incident-main {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+
+    .incident-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      flex-wrap: wrap;
+    }
+
+    .incident-detail {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .incident-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .cmd-pill {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text);
+      max-width: 340px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .service-list {
@@ -218,37 +288,75 @@ DASHBOARD_HTML = """<!doctype html>
       padding: 14px 16px;
       border-bottom: 1px solid var(--border);
       display: grid;
-      grid-template-columns: minmax(180px, 1.4fr) auto minmax(170px, auto) auto;
+      grid-template-columns: minmax(220px, 1.5fr) auto minmax(260px, auto) auto;
       align-items: center;
       gap: 16px;
+      cursor: pointer;
     }
 
+    .service-row:hover { background: var(--surface-hover); }
+    .service-row.selected {
+      background: var(--info-bg);
+      box-shadow: inset 3px 0 0 var(--info);
+    }
     .service-row:last-child { border-bottom: 0; }
+
+    .svc-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
 
     .svc-name {
       font-weight: 600;
       font-size: 14px;
     }
 
-    .svc-detail {
+    .type-tag {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 0 5px;
+      text-transform: uppercase;
+    }
+
+    .svc-target {
+      font-family: var(--mono);
       font-size: 12px;
       color: var(--muted);
-      font-family: var(--mono);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    .svc-detail {
+      font-size: 12px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .uptime-col {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
     }
 
     .uptime-bars {
       display: inline-flex;
       align-items: center;
       gap: 3px;
-      height: 22px;
+      height: 20px;
     }
 
     .bar {
       width: 5px;
-      height: 18px;
+      height: 16px;
       border-radius: 2px;
       background: var(--neutral-bg);
     }
@@ -259,13 +367,48 @@ DASHBOARD_HTML = """<!doctype html>
     .bar.unhealthy { background: var(--err); }
     .bar.starting { background: var(--info); }
 
-    .svc-metrics {
+    .budget-wrap {
+      width: 100%;
       display: flex;
-      gap: 14px;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .budget-track {
+      flex: 1;
+      height: 4px;
+      border-radius: 99px;
+      background: var(--neutral-bg);
+      overflow: hidden;
+      min-width: 72px;
+    }
+
+    .budget-fill {
+      height: 100%;
+      background: var(--ok);
+    }
+
+    .budget-fill.warn { background: var(--warn); }
+    .budget-fill.over { background: var(--err); }
+
+    .svc-metrics {
+      display: grid;
+      grid-template-columns: repeat(4, auto);
+      gap: 12px;
       font-family: var(--mono);
       font-size: 12px;
       color: var(--muted);
-      justify-content: flex-end;
+      text-align: right;
+    }
+
+    .svc-metrics .m-label {
+      display: block;
+      font-size: 10px;
+      text-transform: uppercase;
+      color: var(--muted);
     }
 
     .svc-metrics strong {
@@ -293,13 +436,36 @@ DASHBOARD_HTML = """<!doctype html>
     .badge.starting { color: var(--info); background: var(--info-bg); }
     .badge.unknown { color: var(--neutral); background: var(--neutral-bg); }
 
+    .filter-chip {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-family: var(--mono);
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--info-bg);
+      color: var(--info);
+    }
+
+    .filter-chip.show { display: inline-flex; }
+
+    .filter-chip button {
+      border: 0;
+      background: none;
+      color: inherit;
+      cursor: pointer;
+      font-weight: 700;
+      padding: 0 2px;
+    }
+
     .timeline {
-      max-height: 260px;
+      max-height: 240px;
       overflow-y: auto;
     }
 
     .event-row {
-      padding: 10px 16px;
+      padding: 9px 16px;
       border-bottom: 1px solid var(--border);
       display: grid;
       grid-template-columns: 96px 140px 1fr auto;
@@ -328,9 +494,11 @@ DASHBOARD_HTML = """<!doctype html>
     .filters {
       display: flex;
       gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
     }
 
-    select {
+    select, input[type="search"] {
       font-family: inherit;
       font-size: 12px;
       padding: 4px 8px;
@@ -339,6 +507,8 @@ DASHBOARD_HTML = """<!doctype html>
       background: var(--surface);
       color: var(--text);
     }
+
+    input[type="search"] { min-width: 170px; }
 
     .table-wrapper {
       overflow: auto;
@@ -395,13 +565,14 @@ DASHBOARD_HTML = """<!doctype html>
       text-align: center;
     }
 
-    @media (max-width: 780px) {
+    @media (max-width: 860px) {
       .service-row {
         grid-template-columns: 1fr auto;
       }
-      .uptime-bars, .svc-metrics {
+      .uptime-col, .svc-metrics {
         grid-column: 1 / -1;
         justify-content: flex-start;
+        text-align: left;
       }
       .event-row {
         grid-template-columns: 90px 1fr auto;
@@ -451,17 +622,32 @@ DASHBOARD_HTML = """<!doctype html>
   </header>
 
   <main class="container">
-    <div id="errorBanner" class="error-banner" role="alert"></div>
+    <div id="errorBanner" class="alert-banner" role="alert"></div>
+    <div id="staleBanner" class="alert-banner warn" role="status"></div>
 
     <section id="statusBanner" class="status-banner" aria-live="polite">
       <h2 id="bannerTitle" class="banner-title">Loading system status…</h2>
       <div id="bannerSummary" class="banner-summary">—</div>
     </section>
 
+    <section id="incidentsSection" class="section incidents" hidden>
+      <div class="section-head">
+        <h2>Active Incidents &amp; Diagnostics</h2>
+        <span id="incidentCount" class="section-meta">0 active</span>
+      </div>
+      <div id="incidentsList"></div>
+    </section>
+
     <section class="section">
       <div class="section-head">
-        <h2>Monitored Services</h2>
-        <span id="serviceMeta" class="section-meta">0 services</span>
+        <h2>
+          Monitored Services
+          <span id="drilldownChip" class="filter-chip">
+            <span id="drilldownLabel"></span>
+            <button id="clearDrilldown" type="button" title="Clear service filter">&times;</button>
+          </span>
+        </h2>
+        <span id="serviceMeta" class="section-meta">0 services · click a row to drill down</span>
       </div>
       <div id="serviceList" class="service-list">
         <div class="empty">Waiting for live data from <code>/api/status</code>…</div>
@@ -482,6 +668,7 @@ DASHBOARD_HTML = """<!doctype html>
       <div class="section-head">
         <h2 id="probe-log-heading">Recent Probe Log</h2>
         <div class="filters">
+          <input id="searchInput" type="search" placeholder="Search detail or service…" aria-label="Search probe log">
           <select id="serviceFilter" aria-label="Filter by service">
             <option value="all">All services</option>
           </select>
@@ -493,6 +680,7 @@ DASHBOARD_HTML = """<!doctype html>
             <option value="unhealthy">unhealthy</option>
             <option value="starting">starting</option>
           </select>
+          <button id="exportCsvBtn" class="btn" type="button">Export CSV</button>
         </div>
       </div>
       <div tabindex="0" role="region" aria-labelledby="probe-log-heading" class="table-wrapper">
@@ -524,7 +712,10 @@ DASHBOARD_HTML = """<!doctype html>
       const POLL_MS = 5000;
       let autoRefresh = true;
       let timer = null;
+      let selectedService = null;
       let latestChecks = [];
+      let latestTransitions = [];
+      let lastFilteredChecks = [];
       const $ = (id) => document.getElementById(id);
 
       function el(tag, className, text) {
@@ -541,12 +732,61 @@ DASHBOARD_HTML = """<!doctype html>
         return d.toLocaleTimeString([], { hour12: false });
       }
 
+      function formatDuration(ms) {
+        if (!Number.isFinite(ms) || ms < 0) return "0s";
+        const totalSec = Math.floor(ms / 1000);
+        const h = Math.floor(totalSec / 3600);
+        const m = Math.floor((totalSec % 3600) / 60);
+        const s = totalSec % 60;
+        if (h > 0) return `${h}h ${m}m`;
+        if (m > 0) return `${m}m ${s}s`;
+        return `${s}s`;
+      }
+
       function formatLatency(value) {
         if (typeof value !== "number" || !Number.isFinite(value)) return "—";
         return `${value.toFixed(value >= 100 ? 0 : 1)} ms`;
       }
 
-      function renderBanner(services) {
+      function percentile(sorted, p) {
+        if (!sorted.length) return null;
+        const idx = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1);
+        return sorted[Math.max(0, idx)];
+      }
+
+      function debugCommand(svc) {
+        if (!svc || !svc.target) return "";
+        if (svc.type === "tcp") {
+          const [host, port] = String(svc.target).split(":");
+          return `nc -zv ${host} ${port || 80}`;
+        }
+        return `curl -i --max-time 5 ${svc.target}`;
+      }
+
+      function checkStaleness(checks, thresholds) {
+        const banner = $("staleBanner");
+        const dot = $("liveDot");
+        const interval = (thresholds && Number(thresholds.check_interval_seconds)) || 9;
+        if (!checks.length) {
+          banner.classList.remove("show");
+          dot.classList.remove("stale");
+          return;
+        }
+        const latestTs = new Date(checks[0].timestamp).getTime();
+        if (Number.isNaN(latestTs)) return;
+        const ageSec = Math.floor((Date.now() - latestTs) / 1000);
+        if (ageSec > interval * 2 + 5) {
+          banner.textContent =
+            `Monitor telemetry may be stale: last completed probe was ${ageSec}s ago (expected every ${interval}s).`;
+          banner.classList.add("show");
+          dot.classList.add("stale");
+        } else {
+          banner.classList.remove("show");
+          dot.classList.remove("stale");
+        }
+      }
+
+      function renderBanner(services, thresholds) {
         const entries = Object.values(services);
         const counts = { healthy: 0, degraded: 0, failing: 0, starting: 0 };
         for (const s of entries) {
@@ -572,8 +812,82 @@ DASHBOARD_HTML = """<!doctype html>
           banner.classList.add("healthy");
           $("bannerTitle").textContent = "All Systems Operational";
         }
+        const cfgText = thresholds
+          ? ` · interval ${thresholds.check_interval_seconds}s · fail after ${thresholds.max_consecutive_failures}`
+          : "";
         $("bannerSummary").textContent =
-          `${counts.healthy}/${entries.length} healthy · ${counts.degraded} degraded · ${counts.failing} failing`;
+          `${counts.healthy}/${entries.length} healthy · ${counts.degraded} degraded · ${counts.failing} failing${cfgText}`;
+      }
+
+      function renderIncidents(services, checks, transitions) {
+        const section = $("incidentsSection");
+        const list = $("incidentsList");
+        list.textContent = "";
+        const activeNames = Object.keys(services)
+          .sort()
+          .filter((n) => ["unhealthy", "suspect", "degraded"].includes(services[n].status));
+        if (!activeNames.length) {
+          section.hidden = true;
+          return;
+        }
+        section.hidden = false;
+        $("incidentCount").textContent = `${activeNames.length} active`;
+        for (const name of activeNames) {
+          const svc = services[name];
+          const latestCheck = checks.find((c) => c.service === name);
+          const lastTransition = transitions.find((t) => t.service === name);
+          const sinceMs = lastTransition ? Date.now() - new Date(lastTransition.timestamp).getTime() : NaN;
+          const row = el("div", "incident-row");
+          const main = el("div", "incident-main");
+          const title = el("div", "incident-title");
+          title.appendChild(el("span", `badge ${svc.status}`, svc.status));
+          title.appendChild(el("span", "", name));
+          if (!Number.isNaN(sinceMs)) {
+            title.appendChild(
+              el("span", "section-meta", `for ${formatDuration(sinceMs)} (since ${formatTime(lastTransition.timestamp)})`)
+            );
+          }
+          const detailText = latestCheck ? latestCheck.detail : (lastTransition ? lastTransition.detail : "");
+          const thresholdInfo = svc.max_latency_ms ? ` · target <= ${svc.max_latency_ms} ms` : "";
+          main.append(
+            title,
+            el("div", "incident-detail", `${detailText}${thresholdInfo} · consecutive failures: ${svc.consecutive_failures ?? 0}`)
+          );
+
+          const actions = el("div", "incident-actions");
+          const cmd = debugCommand(svc);
+          if (cmd) {
+            actions.appendChild(el("code", "cmd-pill", cmd));
+            const copyBtn = el("button", "btn", "Copy probe cmd");
+            copyBtn.type = "button";
+            copyBtn.addEventListener("click", () => {
+              if (navigator.clipboard) {
+                navigator.clipboard.writeText(cmd).then(() => {
+                  copyBtn.textContent = "Copied";
+                  setTimeout(() => { copyBtn.textContent = "Copy probe cmd"; }, 1500);
+                }).catch(() => {});
+              }
+            });
+            actions.appendChild(copyBtn);
+          }
+          row.append(main, actions);
+          list.appendChild(row);
+        }
+      }
+
+      function setDrilldown(name) {
+        selectedService = selectedService === name ? null : name;
+        const chip = $("drilldownChip");
+        if (selectedService) {
+          $("drilldownLabel").textContent = `filter: ${selectedService}`;
+          chip.classList.add("show");
+          $("serviceFilter").value = selectedService;
+        } else {
+          chip.classList.remove("show");
+          $("serviceFilter").value = "all";
+        }
+        renderTransitions();
+        renderChecks();
       }
 
       function renderServices(services, checks) {
@@ -581,7 +895,7 @@ DASHBOARD_HTML = """<!doctype html>
         list.textContent = "";
         const names = Object.keys(services).sort();
         $("serviceMeta").textContent =
-          `${names.length} service${names.length === 1 ? "" : "s"} · ${checks.length} recent probe${checks.length === 1 ? "" : "s"}`;
+          `${names.length} service${names.length === 1 ? "" : "s"} · ${checks.length} recent probes · click row to filter`;
         if (!names.length) {
           list.appendChild(el("div", "empty", "No services reported yet by /api/status."));
           return;
@@ -599,60 +913,81 @@ DASHBOARD_HTML = """<!doctype html>
           const samples = recent20
             .map((r) => r.latency_ms)
             .filter((v) => typeof v === "number" && Number.isFinite(v));
-          const avg = samples.length
-            ? samples.reduce((a, b) => a + b, 0) / samples.length
-            : null;
+          const sorted = [...samples].sort((a, b) => a - b);
+          const p95 = percentile(sorted, 95);
+          const okCount = svcChecks.filter((r) => r.status === "healthy" || r.status === "degraded").length;
+          const uptimePct = svcChecks.length ? ((okCount / svcChecks.length) * 100).toFixed(1) : "—";
 
-          const row = el("div", "service-row");
+          const row = el("div", `service-row${selectedService === name ? " selected" : ""}`);
+          row.addEventListener("click", () => {
+            setDrilldown(name);
+            renderServices(services, checks);
+          });
 
           const info = el("div");
           info.style.minWidth = "0";
-          info.appendChild(el("div", "svc-name", name));
-          info.appendChild(
-            el("div", "svc-detail", latest ? latest.detail : "Waiting for first probe…")
-          );
+          const hdr = el("div", "svc-header");
+          hdr.appendChild(el("span", "svc-name", name));
+          if (state.type) hdr.appendChild(el("span", "type-tag", state.type));
+          info.appendChild(hdr);
+          if (state.target) info.appendChild(el("div", "svc-target", state.target));
+          info.appendChild(el("div", "svc-detail", latest ? latest.detail : "Waiting for first probe…"));
 
+          const uptimeCol = el("div", "uptime-col");
           const bars = el("div", "uptime-bars");
           bars.title = "Last 20 probes (oldest to newest)";
           const pad = Math.max(0, 20 - recent20.length);
-          for (let i = 0; i < pad; i++) {
-            bars.appendChild(el("span", "bar"));
-          }
+          for (let i = 0; i < pad; i++) bars.appendChild(el("span", "bar"));
           for (const c of recent20) {
             const bar = el("span", `bar ${c.status || "unknown"}`);
             bar.title = `${formatTime(c.timestamp)} · ${c.status} · ${formatLatency(c.latency_ms)}`;
             bars.appendChild(bar);
           }
+          uptimeCol.appendChild(bars);
+
+          if (state.max_latency_ms && latest && typeof latest.latency_ms === "number") {
+            const pct = Math.min(100, Math.round((latest.latency_ms / state.max_latency_ms) * 100));
+            const wrap = el("div", "budget-wrap");
+            const track = el("div", "budget-track");
+            const fillClass = pct >= 100 ? "over" : pct >= 75 ? "warn" : "";
+            const fill = el("div", `budget-fill ${fillClass}`);
+            fill.style.width = `${pct}%`;
+            track.appendChild(fill);
+            wrap.append(track, el("span", "", `${pct}% of ${state.max_latency_ms}ms`));
+            uptimeCol.appendChild(wrap);
+          }
 
           const metrics = el("div", "svc-metrics");
-          const mLatest = el("span");
-          mLatest.append("latest ");
-          mLatest.appendChild(el("strong", "", latest ? formatLatency(latest.latency_ms) : "—"));
-          const mAvg = el("span");
-          mAvg.append("avg ");
-          mAvg.appendChild(el("strong", "", avg !== null ? formatLatency(avg) : "—"));
-          const mFails = el("span");
-          mFails.append("fails ");
-          mFails.appendChild(el("strong", "", String(state.consecutive_failures ?? 0)));
-          metrics.append(mLatest, mAvg, mFails);
+          const addMetric = (label, val) => {
+            const cell = el("div");
+            cell.appendChild(el("span", "m-label", label));
+            cell.appendChild(el("strong", "", val));
+            metrics.appendChild(cell);
+          };
+          addMetric("Uptime", uptimePct === "—" ? "—" : `${uptimePct}%`);
+          addMetric("Latest", latest ? formatLatency(latest.latency_ms) : "—");
+          addMetric("p95", p95 !== null ? formatLatency(p95) : "—");
+          addMetric("Fails", String(state.consecutive_failures ?? 0));
 
           const badge = el("span", `badge ${state.status || "unknown"}`, state.status || "unknown");
 
-          row.append(info, bars, metrics, badge);
+          row.append(info, uptimeCol, metrics, badge);
           list.appendChild(row);
         }
       }
 
-      function renderTransitions(transitions) {
+      function renderTransitions() {
         const list = $("transitionList");
         list.textContent = "";
-        $("transitionCount").textContent =
-          `${transitions.length} event${transitions.length === 1 ? "" : "s"}`;
-        if (!transitions.length) {
-          list.appendChild(el("div", "empty", "No state transitions recorded yet."));
+        const rows = selectedService
+          ? latestTransitions.filter((t) => t.service === selectedService)
+          : latestTransitions;
+        $("transitionCount").textContent = `${rows.length} event${rows.length === 1 ? "" : "s"}`;
+        if (!rows.length) {
+          list.appendChild(el("div", "empty", "No matching state transitions recorded yet."));
           return;
         }
-        for (const row of transitions.slice(0, 40)) {
+        for (const row of rows.slice(0, 40)) {
           const item = el("div", "event-row");
           const badge = el("span", `badge ${row.event || row.status || "unknown"}`, row.event || "event");
           const svc = el("strong", "", row.service);
@@ -687,11 +1022,17 @@ DASHBOARD_HTML = """<!doctype html>
         body.textContent = "";
         const svcFilter = $("serviceFilter").value;
         const statusFilter = $("statusFilter").value;
+        const query = $("searchInput").value.trim().toLowerCase();
         const filtered = latestChecks.filter((row) => {
           if (svcFilter !== "all" && row.service !== svcFilter) return false;
           if (statusFilter !== "all" && row.status !== statusFilter) return false;
+          if (query) {
+            const hay = `${row.service} ${row.status} ${row.detail}`.toLowerCase();
+            if (!hay.includes(query)) return false;
+          }
           return true;
         });
+        lastFilteredChecks = filtered;
         if (!filtered.length) {
           const tr = el("tr");
           const td = el("td", "empty", "No matching probe results.");
@@ -716,6 +1057,22 @@ DASHBOARD_HTML = """<!doctype html>
         }
       }
 
+      function exportCsv() {
+        const header = ["timestamp", "service", "status", "latency_ms", "consecutive_failures", "detail"];
+        const lines = [header.join(",")];
+        for (const r of lastFilteredChecks) {
+          const vals = header.map((k) => `"${String(r[k] ?? "").replace(/"/g, '""')}"`);
+          lines.push(vals.join(","));
+        }
+        const blob = new Blob([lines.join("\\n")], { type: "text/csv;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "server-health-probes.csv";
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+
       async function fetchStatus() {
         const dot = $("liveDot");
         const banner = $("errorBanner");
@@ -724,14 +1081,18 @@ DASHBOARD_HTML = """<!doctype html>
           if (!response.ok) throw new Error(`HTTP ${response.status} from /api/status`);
           const data = await response.json();
           const services = data.services || {};
+          const thresholds = data.thresholds || null;
           const history = data.history || {};
           const checks = Array.isArray(history.checks) ? history.checks : [];
           const transitions = Array.isArray(history.transitions) ? history.transitions : [];
           latestChecks = checks;
-          renderBanner(services);
-          renderServices(services, checks);
-          renderTransitions(transitions);
+          latestTransitions = transitions;
           syncServiceFilter(services);
+          checkStaleness(checks, thresholds);
+          renderBanner(services, thresholds);
+          renderIncidents(services, checks, transitions);
+          renderServices(services, checks);
+          renderTransitions();
           renderChecks();
           dot.classList.remove("error");
           banner.classList.remove("show");
@@ -757,8 +1118,18 @@ DASHBOARD_HTML = """<!doctype html>
         btn.textContent = `Auto-refresh: ${autoRefresh ? "ON (5s)" : "OFF"}`;
         schedule();
       });
-      $("serviceFilter").addEventListener("change", renderChecks);
+      $("clearDrilldown").addEventListener("click", () => setDrilldown(selectedService));
+      $("serviceFilter").addEventListener("change", () => {
+        const val = $("serviceFilter").value;
+        selectedService = val === "all" ? null : val;
+        $("drilldownChip").classList.toggle("show", Boolean(selectedService));
+        if (selectedService) $("drilldownLabel").textContent = `filter: ${selectedService}`;
+        renderTransitions();
+        renderChecks();
+      });
       $("statusFilter").addEventListener("change", renderChecks);
+      $("searchInput").addEventListener("input", renderChecks);
+      $("exportCsvBtn").addEventListener("click", exportCsv);
       fetchStatus();
       schedule();
     })();

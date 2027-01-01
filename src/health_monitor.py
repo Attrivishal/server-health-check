@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 from collections.abc import Mapping
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 try:
@@ -781,6 +781,17 @@ def dispatch_alert(
     return executor.submit(_send_and_record)
 
 
+def _sanitize_target(service: Service) -> str:
+    """Return a credential-free display target for status API consumers."""
+    if service.check_type == "http":
+        parts = urlsplit(service.url)
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+        netloc = f"{host}{port}" if host else parts.netloc.split("@")[-1]
+        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, ""))
+    return f"{service.host}:{service.port}"
+
+
 class DedicatedServer:
     def __init__(
         self,
@@ -790,6 +801,8 @@ class DedicatedServer:
         history: HistoryStore | None = None,
         basic_auth_user: str = "",
         basic_auth_password: str = "",
+        services: list[Service] | None = None,
+        thresholds: Thresholds | None = None,
     ) -> None:
         self.port = port
         self.metrics = metrics
@@ -797,6 +810,8 @@ class DedicatedServer:
         self.history = history
         self.basic_auth_user = basic_auth_user
         self.basic_auth_password = basic_auth_password
+        self.services = {svc.name: svc for svc in (services or [])}
+        self.thresholds = thresholds
         self._thread: threading.Thread | None = None
         self._server: ThreadingHTTPServer | None = None
 
@@ -846,17 +861,30 @@ class DedicatedServer:
                     self.wfile.write(body)
                     return
                 if owner.history is not None and path in {"/", "/api/status"}:
-                    payload = {
-                        "services": {
-                            name: {
-                                "status": state.status,
-                                "consecutive_failures": state.consecutive_failures,
-                                "ever_healthy": state.ever_healthy,
-                            }
-                            for name, state in owner.states.items()
-                        },
+                    service_payload = {}
+                    for name, state in owner.states.items():
+                        entry: dict[str, Any] = {
+                            "status": state.status,
+                            "consecutive_failures": state.consecutive_failures,
+                            "ever_healthy": state.ever_healthy,
+                        }
+                        svc = owner.services.get(name)
+                        if svc is not None:
+                            entry["type"] = svc.check_type
+                            entry["target"] = _sanitize_target(svc)
+                            entry["max_latency_ms"] = svc.max_latency_ms
+                            entry["startup_grace_seconds"] = svc.startup_grace_seconds
+                        service_payload[name] = entry
+                    payload: dict[str, Any] = {
+                        "services": service_payload,
                         "history": owner.history.recent(),
                     }
+                    if owner.thresholds is not None:
+                        payload["thresholds"] = {
+                            "check_interval_seconds": owner.thresholds.check_interval_seconds,
+                            "timeout_seconds": owner.thresholds.timeout_seconds,
+                            "max_consecutive_failures": owner.thresholds.max_consecutive_failures,
+                        }
                     body = json.dumps(payload, sort_keys=True).encode("utf-8")
                     if path == "/":
                         body = render_status_dashboard_html()
@@ -941,6 +969,8 @@ def run_monitor() -> None:
         history=history,
         basic_auth_user=status_auth_user,
         basic_auth_password=status_auth_password,
+        services=services,
+        thresholds=thresholds,
     )
     metrics_server.start()
     status_server.start()
