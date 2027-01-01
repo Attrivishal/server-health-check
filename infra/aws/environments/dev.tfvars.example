@@ -1,0 +1,23 @@
+# Example Terraform variables for an ephemeral dev deployment (copy to dev.tfvars; never commit real tfvars).
+aws_region          = "us-east-1"
+project_name        = "shc-portfolio"
+environment         = "dev"
+container_image     = "123456789012.dkr.ecr.us-east-1.amazonaws.com/shc-portfolio-dev:sha-000000000000"
+acm_certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+public_alb          = false
+enable_nat_gateway  = false
+
+services_json = <<-JSON
+{
+  "services": [
+    {
+      "name": "self-health",
+      "type": "http",
+      "url": "http://127.0.0.1:8088/health",
+      "expected_status": 200,
+      "max_latency_ms": 500,
+      "startup_grace_seconds": 15
+    }
+  ]
+}
+JSON
