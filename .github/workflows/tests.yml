@@ -321,6 +321,8 @@ jobs:
         run: docker build -t server-health-check-monitor:kind .
       - name: Create kind cluster
         uses: helm/kind-action@v1
+        with:
+          cluster_name: kind
       - name: Load image into kind and install chart
         run: |
           kind load docker-image server-health-check-monitor:kind
