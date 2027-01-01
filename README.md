@@ -2,7 +2,7 @@
 
 **Noise-resistant synthetic health & SLO monitoring platform** built with Python, Docker Compose, Prometheus, Grafana, PostgreSQL/SQLite, GitHub Actions, and hardened AWS ECS/RDS/ALB Terraform source.
 
-> **Status at a glance:** Local runtime, unit tests (`40/40` unit tests passing; `1` PostgreSQL integration test skipped unless configured), Ruff (`0.17.8`), bounded fault-injection smoke tests, and Terraform + TFLint + Trivy (`0` HIGH/CRITICAL) validation are verified locally. GitHub Actions run [51436696985](https://github.com/Attrivishal/server-health-check/actions/runs/51436696985) passed on baseline commit `0debe31`. AWS infrastructure under `infra/aws/` and `infra/bootstrap/` is hardened Terraform source only — **no live AWS deployment is claimed**.
+> **Status at a glance:** Local runtime, unit tests (`40/40` unit tests passing; `1` PostgreSQL integration test skipped unless configured), Ruff (`0.17.8`), bounded fault-injection smoke tests, and Terraform + TFLint + Trivy (`0` HIGH/CRITICAL) validation are verified locally. GitHub Actions run [53170748722](https://github.com/Attrivishal/server-health-check/actions/runs/53170748722) passed all 12 active jobs on `main` (`unit-tests`, `ruff-lint`, `compose-config`, `compose-smoke`, `scenario-smoke`, `postgres-integration`, `helm-kind-smoke`, `trivy-container-scan`, `trivy-terraform-scan`, `tflint`, `terraform-validation`, `checkov-policy-scan`). AWS infrastructure under `infra/aws/` and `infra/bootstrap/` is hardened Terraform source only — **no live AWS deployment is claimed**.
 
 ---
 
@@ -23,6 +23,14 @@ Server Health Check addresses both problems with:
 - Event-driven graceful `SIGTERM`/`SIGINT` shutdown (`0.6s` stop observed locally).
 
 > **Synthetic telemetry notice:** All Docker Compose scenarios, `slowweb` responses, and Grafana dashboards use local synthetic fault-injection data — not production traffic or live SLAs/SLOs.
+
+---
+
+## Live Dashboard & Observability Preview
+
+![Live Status Dashboard](docs/images/status-dashboard.png)
+
+![Prometheus Scrape Target](docs/images/prometheus-targets.png)
 
 ---
 
@@ -313,8 +321,7 @@ terraform -chdir=infra/aws validate
 | Bounded fault/recovery scenario | **Verified locally** | `bash scripts/scenario_smoke.sh` passed (`ready` -> `unhealthy` -> `recovered` -> post-recovery `unhealthy` + teardown) |
 | Prometheus/Grafana live scrape | **Verified (API/container)** | Verified using `GRAFANA_HOST_PORT=3002`; no browser-visual screenshot claimed |
 | Terraform `fmt` / `init -backend=false` / `validate` | **Verified locally** | Valid config (`Terraform v1.17.3`, `aws v5.100.0`, `random v3.9.1`); plain `init -input=false` fails fast on missing `backend "s3" {}` values |
-| Baseline GitHub Actions CI run | **Verified on `0debe31`** | Run [51436696985](https://github.com/Attrivishal/server-health-check/actions/runs/51436696985) passed `unit-tests`, `compose-smoke`, `scenario-smoke`, and `terraform-validation` |
-| Updated 13-job DevSecOps workflow (`feat/production-hardening`) | **Pending new CI run** | Requires observed GitHub-hosted run on current branch (Ruff/Trivy/TFLint/PostgreSQL/Helm-kind/Checkov jobs) |
+| GitHub Actions CI/DevSecOps (`main`) | **CI verified** | Run [53170748722](https://github.com/Attrivishal/server-health-check/actions/runs/53170748722) passed all 12 active jobs (`terraform-plan` skipped without AWS OIDC vars) |
 | Live AWS deployment / public URL | **Not deployed** | Source-only Terraform; blocked until non-root IAM/SSO role and remote state exist |
 
 ---
