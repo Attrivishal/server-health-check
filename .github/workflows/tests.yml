@@ -135,7 +135,7 @@ jobs:
         with:
           version: v0.77.0
       - name: "Generate Trivy image SARIF report (report generation)"
-        uses: aquasecurity/trivy-action@v0.32.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           skip-setup-trivy: true
           image-ref: server-health-check-monitor:ci
@@ -153,7 +153,7 @@ jobs:
           path: trivy-image-results.sarif
           if-no-files-found: warn
       - name: "Enforce Trivy image policy (fail on HIGH,CRITICAL unignored CVEs)"
-        uses: aquasecurity/trivy-action@v0.32.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           skip-setup-trivy: true
           image-ref: server-health-check-monitor:ci
@@ -214,7 +214,7 @@ jobs:
         with:
           version: v0.77.0
       - name: "Generate Trivy Terraform SARIF report"
-        uses: aquasecurity/trivy-action@v0.32.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           skip-setup-trivy: true
           scan-type: config
@@ -231,7 +231,7 @@ jobs:
           path: trivy-terraform-results.sarif
           if-no-files-found: warn
       - name: "Enforce Trivy Terraform policy (fail on HIGH,CRITICAL)"
-        uses: aquasecurity/trivy-action@v0.32.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           skip-setup-trivy: true
           scan-type: config

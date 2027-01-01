@@ -98,7 +98,7 @@ jobs:
           version: v0.77.0
 
       - name: Scan image before push (fail on HIGH,CRITICAL)
-        uses: aquasecurity/trivy-action@v0.32.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           skip-setup-trivy: true
           image-ref: ${{ steps.build-image.outputs.image_uri }}
