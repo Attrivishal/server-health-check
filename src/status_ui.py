@@ -20,7 +20,7 @@ DASHBOARD_HTML = """<!doctype html>
       }
     } catch (_) {}
   </script>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect width='24' height='24' rx='5.5' fill='%230f172a'/%3E%3Crect x='5' y='6.5' width='14' height='4' rx='1.2' fill='%23e2e8f0'/%3E%3Crect x='5' y='13.5' width='8' height='4' rx='1.2' fill='%2394a3b8'/%3E%3Ccircle cx='16.5' cy='15.5' r='2.5' fill='%233b82f6'/%3E%3C/svg%3E">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Cpath d='M12 2L4 5.2v6.1c0 5.1 3.4 9.7 8 10.9 4.6-1.2 8-5.8 8-10.9V5.2L12 2z' fill='%230f172a'/%3E%3Cpath d='M4.5 12h2.8l1.6-3.8 2.1 7.2 1.7-3.4h1.3' stroke='%23ffffff' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Crect x='14' y='8' width='4.5' height='2.2' rx='0.6' fill='%23ffffff'/%3E%3Crect x='14' y='11.2' width='4.5' height='2.2' rx='0.6' fill='%233b82f6'/%3E%3Crect x='14' y='14.4' width='4.5' height='2.2' rx='0.6' fill='%23ffffff'/%3E%3C/svg%3E">
   <title>Server Health Check — System Status</title>
   <style>
     :root {
@@ -729,11 +729,11 @@ DASHBOARD_HTML = """<!doctype html>
     <div class="topbar-inner">
       <div class="brand">
         <svg class="brand-logo" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <rect width="24" height="24" rx="5.5" fill="#0f172a"/>
-          <rect x="0.5" y="0.5" width="23" height="23" rx="5" stroke="#334155"/>
-          <rect x="5" y="6.5" width="14" height="4" rx="1.2" fill="#e2e8f0"/>
-          <rect x="5" y="13.5" width="8" height="4" rx="1.2" fill="#94a3b8"/>
-          <circle cx="16.5" cy="15.5" r="2.5" fill="#3b82f6"/>
+          <path d="M12 2L4 5.2v6.1c0 5.1 3.4 9.7 8 10.9 4.6-1.2 8-5.8 8-10.9V5.2L12 2z" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
+          <path d="M4.5 12h2.8l1.6-3.8 2.1 7.2 1.7-3.4h1.3" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <rect x="14" y="8" width="4.5" height="2.2" rx="0.6" fill="#ffffff"/>
+          <rect x="14" y="11.2" width="4.5" height="2.2" rx="0.6" fill="#3b82f6"/>
+          <rect x="14" y="14.4" width="4.5" height="2.2" rx="0.6" fill="#ffffff"/>
         </svg>
         <h1>Server Health Check</h1>
         <span class="live-meta">
