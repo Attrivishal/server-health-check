@@ -2,7 +2,7 @@
 
 **Noise-resistant synthetic health & SLO monitoring platform** built with Python, Docker Compose, Prometheus, Grafana, PostgreSQL/SQLite, GitHub Actions, and hardened AWS ECS/RDS/ALB Terraform source.
 
-> **Status at a glance:** Local runtime, unit tests (`32/32`), Ruff (`0.17.8`), bounded fault-injection smoke tests, and Terraform validation are verified. GitHub Actions run [51436696985](https://github.com/Attrivishal/server-health-check/actions/runs/51436696985) passed on baseline commit `0debe31` (`unit-tests`, `compose-smoke`, `scenario-smoke`, `terraform-validation`). AWS infrastructure under `infra/aws/` is hardened Terraform source only — **no live AWS deployment is claimed**.
+> **Status at a glance:** Local runtime, unit tests (`40/40` unit tests passing; `1` PostgreSQL integration test skipped unless configured), Ruff (`0.17.8`), bounded fault-injection smoke tests, and Terraform + TFLint + Trivy (`0` HIGH/CRITICAL) validation are verified locally. GitHub Actions run [51436696985](https://github.com/Attrivishal/server-health-check/actions/runs/51436696985) passed on baseline commit `0debe31`. AWS infrastructure under `infra/aws/` and `infra/bootstrap/` is hardened Terraform source only — **no live AWS deployment is claimed**.
 
 ---
 
@@ -47,7 +47,7 @@ Server Health Check addresses both problems with:
 
 The repository contains two separate implementations:
 - **Primary focus — Python container monitor** (`src/health_monitor.py`): Docker Compose, HTTP/TCP probes, Prometheus/Grafana observability, SQLite/PostgreSQL persistence, DevSecOps CI, and AWS Terraform reference source.
-- **Legacy Linux host monitor** (`checkup.sh`, `install.sh`, `config/service.txt`, `config/thresholds.txt`): Bash-based Linux host checker retained separately (not covered by Python unit tests).
+- **Legacy Linux host monitor** (`legacy/checkup.sh`, `legacy/install.sh`, `legacy/config/service.txt`, `legacy/config/thresholds.txt`): Bash-based Linux host checker retained separately (not covered by Python unit tests).
 
 ```mermaid
 flowchart TB
@@ -181,12 +181,13 @@ docker compose down -v --remove-orphans
 ### Full Observability Profile (Prometheus + Grafana)
 
 ```bash
+cp .env.example .env  # set GRAFANA_ADMIN_PASSWORD before starting observability
 docker compose --profile observability config -q
 docker compose --profile observability up -d --build
 ```
 
 - **Prometheus targets:** `http://127.0.0.1:9091/targets` (override with `PROMETHEUS_HOST_PORT`)
-- **Grafana dashboard:** `http://127.0.0.1:3000` (override with `GRAFANA_HOST_PORT`, e.g., `GRAFANA_HOST_PORT=3002`; default local login `admin` / `admin`)
+- **Grafana dashboard:** `http://127.0.0.1:3000` (override with `GRAFANA_HOST_PORT`, e.g., `GRAFANA_HOST_PORT=3002`; set `GRAFANA_ADMIN_PASSWORD` in `.env` or environment, defaults to `change-me-local-only` locally)
 - Dashboard path: **Dashboards -> Server Health Check -> `Server Health Check - Noise-Resistant Monitor [SYNTHETIC DEMO]`**
 
 See [observability/README.md](observability/README.md) for full provisioning details.
@@ -294,9 +295,9 @@ terraform -chdir=infra/aws validate
 
 ### GitHub Actions Workflows
 
-- **[.github/workflows/tests.yml](.github/workflows/tests.yml)** defines 9 jobs separating static/security checks from Docker integration:
-  - `unit-tests`, `ruff-lint` (`ruff==0.17.8` with [pyproject.toml](pyproject.toml)), `compose-config`, `compose-smoke`, `scenario-smoke`, `trivy-container-scan` (SARIF artifact + `HIGH,CRITICAL` fail policy), `terraform-validation`, `tflint`, and `trivy-terraform-scan` (SARIF artifact + `HIGH,CRITICAL` fail policy).
-- **[.github/workflows/deploy-aws-oidc.yml](.github/workflows/deploy-aws-oidc.yml)** is a **manual, `workflow_dispatch`-only template** (`AWS ECS OIDC deployment template (manual, not enabled)`). It enforces non-root role ARNs via GitHub OIDC (`id-token: write`, zero long-lived access keys), builds/pushes an immutable ECR image tag, and intentionally stops before mutating ECS.
+- **[.github/workflows/tests.yml](.github/workflows/tests.yml)** defines 13 jobs separating static/security checks from Docker, Kubernetes, and PostgreSQL integration:
+  - `unit-tests` (with `coverage` report), `ruff-lint` (`ruff==0.17.8` with [pyproject.toml](pyproject.toml)), `compose-config`, `compose-smoke`, `scenario-smoke`, `trivy-container-scan` (SARIF artifact + `HIGH,CRITICAL` fail policy), `terraform-validation`, `tflint`, `trivy-terraform-scan` (SARIF artifact + `HIGH,CRITICAL` fail policy), `postgres-integration`, `terraform-plan` (PR-only OIDC when configured), `helm-kind-smoke` (Helm lint + `kind` cluster deploy), and `checkov-policy-scan`.
+- **[.github/workflows/deploy-aws-oidc.yml](.github/workflows/deploy-aws-oidc.yml)** is a **manual, `workflow_dispatch`-only** OIDC deployment workflow (`AWS ECS OIDC deployment`). It enforces non-root role ARNs via GitHub OIDC (`id-token: write`, zero long-lived access keys), scans with Trivy, pushes an immutable `sha-*` ECR tag, runs the one-off `migrate` ECS task, deploys the updated task definition to ECS Fargate with automatic circuit-breaker rollback, and optionally smoke-tests the ALB `/health` endpoint. See [docs/deployment.md](docs/deployment.md).
 - Opt-in PostgreSQL integration test: [tests/test_postgres_integration.py](tests/test_postgres_integration.py) (runs when `SHC_RUN_POSTGRES_INTEGRATION=1` and `DATABASE_URL` are set).
 
 ---
@@ -305,7 +306,7 @@ terraform -chdir=infra/aws validate
 
 | Check / Capability | Status | Evidence / Notes |
 |---|---|---|
-| Python unit test suite | **Verified locally** | `32/32` passing (`tests/test_monitor.py`; expanded from the historical `26`-test baseline in `evidence/`) |
+| Python unit test suite | **Verified locally** | `40/40` unit tests passing (`tests/test_monitor.py`); `1` PostgreSQL integration test skipped unless configured |
 | Ruff lint (`0.17.8` + `pyproject.toml`) | **Verified locally** | `All checks passed!` (`E501` ignored for SQL/metric strings; `TRY` excluded to preserve `ValueError` contract) |
 | Docker build & `psycopg_pool` import | **Verified locally** | `psycopg: 3.3.11`, `psycopg_pool: 3.3.4` inside non-root container |
 | Graceful `SIGTERM` shutdown | **Verified locally** | Stopped in `0.6s`, emitted `{"event": "monitor_stopped", "signal": 15}` |
@@ -313,7 +314,7 @@ terraform -chdir=infra/aws validate
 | Prometheus/Grafana live scrape | **Verified (API/container)** | Verified using `GRAFANA_HOST_PORT=3002`; no browser-visual screenshot claimed |
 | Terraform `fmt` / `init -backend=false` / `validate` | **Verified locally** | Valid config (`Terraform v1.17.3`, `aws v5.100.0`, `random v3.9.1`); plain `init -input=false` fails fast on missing `backend "s3" {}` values |
 | Baseline GitHub Actions CI run | **Verified on `0debe31`** | Run [51436696985](https://github.com/Attrivishal/server-health-check/actions/runs/51436696985) passed `unit-tests`, `compose-smoke`, `scenario-smoke`, and `terraform-validation` |
-| Updated 9-job DevSecOps workflow (`feat/production-hardening`) | **Pending new CI run** | Requires observed GitHub-hosted run on current branch (Ruff/Trivy/TFLint jobs) |
+| Updated 13-job DevSecOps workflow (`feat/production-hardening`) | **Pending new CI run** | Requires observed GitHub-hosted run on current branch (Ruff/Trivy/TFLint/PostgreSQL/Helm-kind/Checkov jobs) |
 | Live AWS deployment / public URL | **Not deployed** | Source-only Terraform; blocked until non-root IAM/SSO role and remote state exist |
 
 ---
@@ -358,9 +359,9 @@ server-health-check/
 │   └── deploy-aws-oidc.yml       # Manual OIDC ECR template (stops before ECS)
 ├── config/
 │   ├── services.json             # HTTP/TCP targets, latency & grace settings
+│   ├── services.public.json      # Sanitized public endpoint example targets
 │   ├── thresholds.json           # Interval, timeout, failure threshold
-│   ├── service.txt               # Legacy Bash checker config
-│   └── thresholds.txt            # Legacy Bash checker config
+│   └── thresholds.public.json    # Sanitized public endpoint thresholds
 ├── docs/
 │   ├── aws-account-admin-handoff.md
 │   ├── aws-architecture.md
@@ -376,27 +377,34 @@ server-health-check/
 │   ├── outputs.tf
 │   ├── variables.tf
 │   └── versions.tf               # Active partial backend "s3" {} block
+├── legacy/
+│   ├── checkup.sh                # Legacy Linux Bash host monitor
+│   ├── install.sh                # Legacy Linux Bash installer
+│   └── config/                   # Legacy Bash checker config
 ├── migrations/
 │   └── 001_init.sql              # PostgreSQL schema
 ├── observability/
 │   ├── grafana/provisioning/     # Datasource & committed dashboard JSON
+│   ├── prometheus/alerts.yml     # Prometheus alert rules
 │   ├── prometheus/prometheus.yml # Scrape config (telemetry_source: synthetic)
 │   └── README.md
 ├── scripts/
 │   └── scenario_smoke.sh         # Bounded fault-injection & recovery test
 ├── src/
-│   └── health_monitor.py         # Core monitor, metrics, storage, shutdown
+│   ├── health_monitor.py         # Core monitor, metrics, storage, shutdown
+│   └── status_ui.py              # Live HTML status dashboard
 ├── test_support/
 │   └── delayed_server.py         # Controllable test target (slowweb)
 ├── tests/
-│   ├── test_monitor.py           # 32 deterministic & loopback unit tests
+│   ├── test_monitor.py           # 37 deterministic & loopback unit tests
 │   └── test_postgres_integration.py
+├── .env.example                  # Local Compose environment template
 ├── Dockerfile
+├── compose.public.yaml           # Optional override for public endpoints
 ├── compose.yaml
 ├── pyproject.toml                # Ruff 0.17.8 configuration
+├── requirements.txt              # Pinned Python runtime dependencies
 ├── TESTING_SCENARIOS.md
-├── checkup.sh                    # Legacy Linux Bash host monitor
-├── install.sh                    # Legacy Linux Bash installer
 └── README.md
 ```
 
@@ -410,4 +418,4 @@ server-health-check/
 - Local `/api/status` and `/metrics` use optional Basic Auth (not a managed identity provider / OIDC).
 - Log rotation, centralized log shipping, and multi-region checks are not implemented locally.
 - **Intentionally out of scope:** Kubernetes, HA active-active multi-region deployment, multi-tenancy, and enterprise SaaS features.
-- The legacy Bash host checker (`checkup.sh` / `install.sh`) is separate and not covered by the Python unit-test suite.
+- The legacy Bash host checker (`legacy/checkup.sh` / `legacy/install.sh`) is separate and not covered by the Python unit-test suite.

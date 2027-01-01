@@ -15,23 +15,27 @@ Terraform source (not deployed).
 
 ## Truthful Resume Bullets (Cloud / DevOps / SRE)
 
-- Engineered a containerized Python synthetic health-monitoring platform with
+- Engineered a containerized Python 3.12 synthetic health-monitoring service with
   concurrent HTTP/TCP probes, a 6-state lifecycle (`unknown`, `starting`,
-  `healthy`, `degraded`, `suspect`, `unhealthy`), alert cooldown deduplication,
-  and one-hot Prometheus status metrics (`monitor_service_status{service,status}`).
-- Implemented dual persistence with local SQLite and fail-fast PostgreSQL
-  (`psycopg_pool.ConnectionPool`, verified import in container build) that
-  refuses silent fallback to SQLite in cloud mode; added event-driven graceful
-  `SIGTERM`/`SIGINT` shutdown (`0.6s` container stop in local Docker verification).
+  `healthy`, `degraded`, `suspect`, `unhealthy`), non-blocking background webhook
+  retries with exponential backoff and cooldown deduplication, and one-hot
+  Prometheus metrics (`monitor_service_status{service,status}`).
+- Implemented dual persistence with local SQLite and fail-fast pooled PostgreSQL
+  (`psycopg_pool.ConnectionPool`, verified import in container build) plus an
+  idempotent schema migration runner (`src/migrate.py`); added event-driven
+  graceful `SIGTERM`/`SIGINT` shutdown (`0.6s` container stop locally).
 - Automated bounded fault-injection verification (`scripts/scenario_smoke.sh`)
   exercising `ready -> unhealthy -> recovered -> post-recovery unhealthy`
-  transitions alongside `32` passing Python unit tests and optional
-  Prometheus/Grafana Compose observability provisioning.
-- Authored DevSecOps CI pipelines (`ruff`, `trivy` container/Terraform scans
-  with SARIF upload, `tflint`, `terraform fmt/validate`) plus a manual-only,
-  non-root GitHub OIDC ECR template, and hardened AWS ECS/RDS/ALB Terraform
-  source (immutable ECR tags, lifecycle policy, remote S3 backend template, and
-  optional disabled-by-default CloudWatch alarms, SNS alerts, and `$25` budget).
+  transitions alongside `41` Python unit/integration tests (`40` passing, `1`
+  PostgreSQL integration test opt-in), Prometheus SLO recording & multi-window
+  burn-rate alert rules (`99.9%` target), and provisioned Grafana dashboards.
+- Authored modular AWS Terraform (`infra/aws/`, `infra/bootstrap/`) for a 2-AZ
+  VPC, ALB (TLS 1.3 + HTTP→HTTPS redirect), ECS Fargate with deployment circuit
+  breaker, private encrypted RDS PostgreSQL 16 (`manage_master_user_password`,
+  `rds.force_ssl = 1`), KMS-encrypted S3 remote state, and GitHub OIDC deploy
+  workflows (`deploy-aws-oidc.yml`), validated with `terraform validate`,
+  `tflint`, and `trivy` (`0` HIGH/CRITICAL findings), plus a hardened Helm chart
+  (`deploy/helm/server-health-check`).
 
 ## Interview Questions & Strong Answers
 
@@ -87,5 +91,6 @@ image tag and checking database migration compatibility before reverting code.
   and dead-letter queues for durability.
 - **Basic Auth on `/api/status`:** Replace with OIDC/SSO behind an identity-aware
   proxy or API gateway.
-- **Intentionally out of scope:** Kubernetes, HA/multi-region probes, and
-  multi-tenancy—kept simple to avoid over-engineering a single-service prototype.
+- **Kubernetes / Helm:** A hardened Helm chart (`deploy/helm/server-health-check`)
+  and `kind` CI smoke-test job are included for container orchestration portability,
+  while AWS ECS Fargate remains the primary cloud target.
