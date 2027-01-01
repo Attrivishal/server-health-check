@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 LABEL org.opencontainers.image.title="server-health-check" \
       org.opencontainers.image.description="Noise-resistant synthetic health & SLO monitoring platform" \
