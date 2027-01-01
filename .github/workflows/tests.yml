@@ -25,7 +25,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
@@ -43,7 +43,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
@@ -59,7 +59,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Validate base Compose config
         run: docker compose config -q
       - name: Validate observability profile Compose config
@@ -74,7 +74,7 @@ jobs:
     needs: [unit-tests, compose-config]
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Build and start base stack
         run: docker compose up -d --build
       - name: Wait for monitor health (bounded)
@@ -113,7 +113,7 @@ jobs:
     needs: [unit-tests, compose-config]
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Run bounded scenario smoke
         run: bash scripts/scenario_smoke.sh
       - name: Tear down
@@ -127,7 +127,7 @@ jobs:
     needs: [unit-tests]
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Build monitor Docker image
         run: docker build -t server-health-check-monitor:ci .
       - name: Set up Trivy
@@ -169,7 +169,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v4
         with:
@@ -190,7 +190,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Set up TFLint
         uses: terraform-linters/setup-tflint@v4
       - name: Initialize TFLint plugins
@@ -208,7 +208,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Set up Trivy
         uses: aquasecurity/setup-trivy@v0.3.1
         with:
@@ -261,7 +261,7 @@ jobs:
           --health-retries 10
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
@@ -284,7 +284,7 @@ jobs:
     needs: [terraform-validation, tflint, trivy-terraform-scan]
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Configure AWS credentials via OIDC (read-only plan role)
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -312,7 +312,7 @@ jobs:
     needs: [unit-tests]
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Set up Helm
         uses: azure/setup-helm@v4
       - name: Lint Helm chart
@@ -343,7 +343,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
