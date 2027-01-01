@@ -195,6 +195,8 @@ jobs:
         uses: terraform-linters/setup-tflint@v4
       - name: Initialize TFLint plugins
         working-directory: infra/aws
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: tflint --init
       - name: Run TFLint
         working-directory: infra/aws
