@@ -12,6 +12,15 @@ DASHBOARD_HTML = """<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      const saved = localStorage.getItem("color-scheme");
+      if (saved === "light" || saved === "dark") {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch (_) {}
+  </script>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect width='24' height='24' rx='5' fill='%23161b22'/%3E%3Cpath d='M3.5 12h3.5l2.2-5 3.6 10 2.4-5h5.3' stroke='%233fb950' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <title>Server Health Check — System Status</title>
   <style>
     :root {
@@ -37,6 +46,14 @@ DASHBOARD_HTML = """<!doctype html>
       --neutral-bg: light-dark(#eaeef2, rgba(139, 148, 158, 0.15));
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    }
+
+    :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+      color-scheme: dark;
+    }
+
+    :root:has(> head > meta[name="color-scheme"][content="light"]) {
+      color-scheme: light;
     }
 
     * { box-sizing: border-box; }
@@ -80,6 +97,12 @@ DASHBOARD_HTML = """<!doctype html>
       flex-wrap: wrap;
     }
 
+    .brand-logo {
+      width: 26px;
+      height: 26px;
+      flex-shrink: 0;
+    }
+
     .brand h1 {
       margin: 0;
       font-size: 16px;
@@ -109,7 +132,7 @@ DASHBOARD_HTML = """<!doctype html>
     .actions {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       flex-wrap: wrap;
     }
 
@@ -133,9 +156,14 @@ DASHBOARD_HTML = """<!doctype html>
       color: var(--info);
     }
 
+    .btn-sm {
+      padding: 3px 8px;
+      font-size: 11px;
+    }
+
     .container {
       padding-top: 20px;
-      padding-bottom: 48px;
+      padding-bottom: 40px;
       display: flex;
       flex-direction: column;
       gap: 18px;
@@ -196,9 +224,7 @@ DASHBOARD_HTML = """<!doctype html>
       overflow: hidden;
     }
 
-    .section.incidents {
-      border-color: var(--err);
-    }
+    .section.incidents { border-color: var(--err); }
 
     .section-head {
       padding: 10px 16px;
@@ -285,10 +311,10 @@ DASHBOARD_HTML = """<!doctype html>
     }
 
     .service-row {
-      padding: 14px 16px;
+      padding: 13px 16px;
       border-bottom: 1px solid var(--border);
       display: grid;
-      grid-template-columns: minmax(220px, 1.5fr) auto minmax(260px, auto) auto;
+      grid-template-columns: minmax(210px, 1.5fr) auto minmax(250px, auto) auto;
       align-items: center;
       gap: 16px;
       cursor: pointer;
@@ -386,11 +412,7 @@ DASHBOARD_HTML = """<!doctype html>
       min-width: 72px;
     }
 
-    .budget-fill {
-      height: 100%;
-      background: var(--ok);
-    }
-
+    .budget-fill { height: 100%; background: var(--ok); }
     .budget-fill.warn { background: var(--warn); }
     .budget-fill.over { background: var(--err); }
 
@@ -414,6 +436,12 @@ DASHBOARD_HTML = """<!doctype html>
     .svc-metrics strong {
       color: var(--text);
       font-weight: 600;
+    }
+
+    .svc-end {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
     }
 
     .badge {
@@ -559,11 +587,105 @@ DASHBOARD_HTML = """<!doctype html>
       font-size: 13px;
     }
 
+    dialog {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--text);
+      padding: 0;
+      width: min(560px, 92vw);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+    }
+
+    dialog::backdrop {
+      background: rgba(0, 0, 0, 0.45);
+    }
+
+    .dlg-head {
+      padding: 12px 16px;
+      background: var(--surface-subtle);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .dlg-head h3 {
+      margin: 0;
+      font-size: 15px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .dlg-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .dlg-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+
+    .dlg-stat {
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: var(--mono);
+    }
+
+    .dlg-stat span {
+      display: block;
+      font-size: 10px;
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+
+    .dlg-stat strong { font-size: 13px; }
+
+    .dlg-code-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface-subtle);
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+
+    .dlg-code-row code {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     footer {
       font-size: 12px;
       color: var(--muted);
-      text-align: center;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
     }
+
+    footer a {
+      color: var(--text);
+      text-decoration: none;
+      font-weight: 500;
+    }
+
+    footer a:hover { text-decoration: underline; }
 
     @media (max-width: 860px) {
       .service-row {
@@ -578,6 +700,7 @@ DASHBOARD_HTML = """<!doctype html>
         grid-template-columns: 90px 1fr auto;
       }
       .event-detail { grid-column: 1 / -1; }
+      .dlg-grid { grid-template-columns: repeat(2, 1fr); }
     }
 
     @container (width < 600px) {
@@ -605,6 +728,10 @@ DASHBOARD_HTML = """<!doctype html>
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
+        <svg class="brand-logo" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect width="24" height="24" rx="5" fill="#161b22"/>
+          <path d="M3.5 12h3.5l2.2-5 3.6 10 2.4-5h5.3" stroke="#3fb950" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
         <h1>Server Health Check</h1>
         <span class="live-meta">
           <span id="liveDot" class="dot" aria-hidden="true"></span>
@@ -612,8 +739,10 @@ DASHBOARD_HTML = """<!doctype html>
         </span>
       </div>
       <div class="actions">
-        <button id="toggleAuto" class="btn active" type="button">Auto-refresh: ON (5s)</button>
-        <button id="refreshBtn" class="btn" type="button">Refresh</button>
+        <button id="toggleAuto" class="btn active" type="button">Auto: ON (5s)</button>
+        <button id="refreshBtn" class="btn" type="button" title="Shortcut: r">Refresh</button>
+        <button id="notifyBtn" class="btn" type="button" title="Browser notification on outage">Alerts: OFF</button>
+        <button id="themeBtn" class="btn" type="button" title="Switch light / dark / system theme">Theme</button>
         <a class="btn" href="/api/status" target="_blank" rel="noopener">JSON</a>
         <a class="btn" href="http://127.0.0.1:9091/alerts" target="_blank" rel="noopener">Prometheus</a>
         <a class="btn" href="http://127.0.0.1:3000" target="_blank" rel="noopener">Grafana</a>
@@ -647,7 +776,7 @@ DASHBOARD_HTML = """<!doctype html>
             <button id="clearDrilldown" type="button" title="Clear service filter">&times;</button>
           </span>
         </h2>
-        <span id="serviceMeta" class="section-meta">0 services · click a row to drill down</span>
+        <span id="serviceMeta" class="section-meta">0 services · click row to filter</span>
       </div>
       <div id="serviceList" class="service-list">
         <div class="empty">Waiting for live data from <code>/api/status</code>…</div>
@@ -668,7 +797,7 @@ DASHBOARD_HTML = """<!doctype html>
       <div class="section-head">
         <h2 id="probe-log-heading">Recent Probe Log</h2>
         <div class="filters">
-          <input id="searchInput" type="search" placeholder="Search detail or service…" aria-label="Search probe log">
+          <input id="searchInput" type="search" placeholder="Search (shortcut: /)…" aria-label="Search probe log">
           <select id="serviceFilter" aria-label="Filter by service">
             <option value="all">All services</option>
           </select>
@@ -703,19 +832,33 @@ DASHBOARD_HTML = """<!doctype html>
     </section>
 
     <footer>
-      Data source: live <code>/api/status</code> response only — zero placeholder or mock records.
+      <span>Maintained by <a href="https://github.com/Attrivishal/server-health-check" target="_blank" rel="noopener">Vishal Attri</a> · live <code>/api/status</code> data only</span>
+      <span class="section-meta">Shortcuts: <code>/</code> search · <code>r</code> refresh · <code>Esc</code> clear</span>
     </footer>
   </main>
 
+  <dialog id="inspectorDialog" closedby="any" aria-labelledby="inspectorTitle">
+    <div class="dlg-head">
+      <h3 id="inspectorTitle">Service Inspector</h3>
+      <form method="dialog">
+        <button class="btn btn-sm" type="submit">Close</button>
+      </form>
+    </div>
+    <div id="inspectorBody" class="dlg-body"></div>
+  </dialog>
+
   <script>
     (() => {
-      const POLL_MS = 5000;
+      const POLL_SEC = 5;
+      let countdown = POLL_SEC;
       let autoRefresh = true;
-      let timer = null;
+      let notifyEnabled = false;
       let selectedService = null;
+      let latestServices = {};
       let latestChecks = [];
       let latestTransitions = [];
       let lastFilteredChecks = [];
+      let previousStatuses = null;
       const $ = (id) => document.getElementById(id);
 
       function el(tag, className, text) {
@@ -761,6 +904,117 @@ DASHBOARD_HTML = """<!doctype html>
           return `nc -zv ${host} ${port || 80}`;
         }
         return `curl -i --max-time 5 ${svc.target}`;
+      }
+
+      function copyWithFeedback(btn, text) {
+        if (!navigator.clipboard) return;
+        navigator.clipboard.writeText(text).then(() => {
+          const prev = btn.textContent;
+          btn.textContent = "Copied";
+          setTimeout(() => { btn.textContent = prev; }, 1400);
+        }).catch(() => {});
+      }
+
+      function updateThemeButton() {
+        const meta = document.querySelector('meta[name="color-scheme"]');
+        const mode = meta ? meta.content : "light dark";
+        const sysDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        const resolved = mode === "light dark" ? (sysDark ? "dark" : "light") : mode;
+        $("themeBtn").textContent = mode === "light dark" ? `Theme: Auto (${resolved})` : `Theme: ${mode}`;
+      }
+
+      function toggleTheme() {
+        const meta = document.querySelector('meta[name="color-scheme"]');
+        const sysDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        const current = meta.content === "light dark" ? (sysDark ? "dark" : "light") : meta.content;
+        const target = current === "dark" ? "light" : "dark";
+        const sysResolved = sysDark ? "dark" : "light";
+        if (target === sysResolved) {
+          meta.content = "light dark";
+          try { localStorage.removeItem("color-scheme"); } catch (_) {}
+        } else {
+          meta.content = target;
+          try { localStorage.setItem("color-scheme", target); } catch (_) {}
+        }
+        updateThemeButton();
+      }
+
+      function maybeNotifyOutages(services) {
+        if (!notifyEnabled || !("Notification" in window) || Notification.permission !== "granted") {
+          previousStatuses = Object.fromEntries(Object.entries(services).map(([k, v]) => [k, v.status]));
+          return;
+        }
+        if (previousStatuses) {
+          for (const [name, state] of Object.entries(services)) {
+            const prev = previousStatuses[name];
+            if (prev && prev !== state.status && ["unhealthy", "degraded"].includes(state.status)) {
+              new Notification(`Server Health Check: ${name}`, {
+                body: `Status changed from ${prev} to ${state.status}`,
+              });
+            }
+          }
+        }
+        previousStatuses = Object.fromEntries(Object.entries(services).map(([k, v]) => [k, v.status]));
+      }
+
+      function openInspector(name) {
+        const state = latestServices[name];
+        if (!state) return;
+        const svcChecks = latestChecks.filter((c) => c.service === name);
+        const samples = svcChecks
+          .map((c) => c.latency_ms)
+          .filter((v) => typeof v === "number" && Number.isFinite(v))
+          .sort((a, b) => a - b);
+        const okCount = svcChecks.filter((c) => c.status === "healthy" || c.status === "degraded").length;
+        const uptime = svcChecks.length ? `${((okCount / svcChecks.length) * 100).toFixed(1)}%` : "—";
+
+        const title = $("inspectorTitle");
+        title.textContent = "";
+        title.append(el("span", "", name), el("span", `badge ${state.status || "unknown"}`, state.status || "unknown"));
+
+        const body = $("inspectorBody");
+        body.textContent = "";
+
+        const metaLine = el(
+          "div",
+          "section-meta",
+          `${state.type ? state.type.toUpperCase() + " · " : ""}${state.target || "target unknown"} · ever_healthy: ${state.ever_healthy ? "true" : "false"} · grace: ${state.startup_grace_seconds ?? 0}s`
+        );
+        body.appendChild(metaLine);
+
+        const grid = el("div", "dlg-grid");
+        const addStat = (label, val) => {
+          const box = el("div", "dlg-stat");
+          box.append(el("span", "", label), el("strong", "", val));
+          grid.appendChild(box);
+        };
+        addStat("Uptime", uptime);
+        addStat("p50", samples.length ? formatLatency(percentile(samples, 50)) : "—");
+        addStat("p95", samples.length ? formatLatency(percentile(samples, 95)) : "—");
+        addStat("Max", samples.length ? formatLatency(samples[samples.length - 1]) : "—");
+        body.appendChild(grid);
+
+        const promql = `monitor_service_status{service="${name}"}`;
+        const promRow = el("div", "dlg-code-row");
+        promRow.appendChild(el("code", "", promql));
+        const copyProm = el("button", "btn btn-sm", "Copy PromQL");
+        copyProm.type = "button";
+        copyProm.addEventListener("click", () => copyWithFeedback(copyProm, promql));
+        promRow.appendChild(copyProm);
+        body.appendChild(promRow);
+
+        const cmd = debugCommand(state);
+        if (cmd) {
+          const cmdRow = el("div", "dlg-code-row");
+          cmdRow.appendChild(el("code", "", cmd));
+          const copyCmd = el("button", "btn btn-sm", "Copy probe");
+          copyCmd.type = "button";
+          copyCmd.addEventListener("click", () => copyWithFeedback(copyCmd, cmd));
+          cmdRow.appendChild(copyCmd);
+          body.appendChild(cmdRow);
+        }
+
+        $("inspectorDialog").showModal();
       }
 
       function checkStaleness(checks, thresholds) {
@@ -858,16 +1112,9 @@ DASHBOARD_HTML = """<!doctype html>
           const cmd = debugCommand(svc);
           if (cmd) {
             actions.appendChild(el("code", "cmd-pill", cmd));
-            const copyBtn = el("button", "btn", "Copy probe cmd");
+            const copyBtn = el("button", "btn btn-sm", "Copy probe cmd");
             copyBtn.type = "button";
-            copyBtn.addEventListener("click", () => {
-              if (navigator.clipboard) {
-                navigator.clipboard.writeText(cmd).then(() => {
-                  copyBtn.textContent = "Copied";
-                  setTimeout(() => { copyBtn.textContent = "Copy probe cmd"; }, 1500);
-                }).catch(() => {});
-              }
-            });
+            copyBtn.addEventListener("click", () => copyWithFeedback(copyBtn, cmd));
             actions.appendChild(copyBtn);
           }
           row.append(main, actions);
@@ -969,9 +1216,19 @@ DASHBOARD_HTML = """<!doctype html>
           addMetric("p95", p95 !== null ? formatLatency(p95) : "—");
           addMetric("Fails", String(state.consecutive_failures ?? 0));
 
-          const badge = el("span", `badge ${state.status || "unknown"}`, state.status || "unknown");
+          const end = el("div", "svc-end");
+          const inspectBtn = el("button", "btn btn-sm", "Inspect");
+          inspectBtn.type = "button";
+          inspectBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            openInspector(name);
+          });
+          end.append(
+            el("span", `badge ${state.status || "unknown"}`, state.status || "unknown"),
+            inspectBtn
+          );
 
-          row.append(info, uptimeCol, metrics, badge);
+          row.append(info, uptimeCol, metrics, end);
           list.appendChild(row);
         }
       }
@@ -1076,6 +1333,7 @@ DASHBOARD_HTML = """<!doctype html>
       async function fetchStatus() {
         const dot = $("liveDot");
         const banner = $("errorBanner");
+        countdown = POLL_SEC;
         try {
           const response = await fetch("/api/status", { cache: "no-store" });
           if (!response.ok) throw new Error(`HTTP ${response.status} from /api/status`);
@@ -1085,8 +1343,10 @@ DASHBOARD_HTML = """<!doctype html>
           const history = data.history || {};
           const checks = Array.isArray(history.checks) ? history.checks : [];
           const transitions = Array.isArray(history.transitions) ? history.transitions : [];
+          latestServices = services;
           latestChecks = checks;
           latestTransitions = transitions;
+          maybeNotifyOutages(services);
           syncServiceFilter(services);
           checkStaleness(checks, thresholds);
           renderBanner(services, thresholds);
@@ -1105,33 +1365,101 @@ DASHBOARD_HTML = """<!doctype html>
         }
       }
 
-      function schedule() {
-        if (timer) clearInterval(timer);
-        if (autoRefresh) timer = setInterval(fetchStatus, POLL_MS);
-      }
+      setInterval(() => {
+        if (!autoRefresh) return;
+        countdown -= 1;
+        if (countdown <= 0) {
+          fetchStatus();
+        } else {
+          $("toggleAuto").textContent = `Auto: ON (${countdown}s)`;
+        }
+      }, 1000);
 
       $("refreshBtn").addEventListener("click", fetchStatus);
       $("toggleAuto").addEventListener("click", () => {
         autoRefresh = !autoRefresh;
         const btn = $("toggleAuto");
         btn.classList.toggle("active", autoRefresh);
-        btn.textContent = `Auto-refresh: ${autoRefresh ? "ON (5s)" : "OFF"}`;
-        schedule();
+        if (autoRefresh) {
+          countdown = POLL_SEC;
+          btn.textContent = `Auto: ON (${countdown}s)`;
+        } else {
+          btn.textContent = "Auto: OFF";
+        }
       });
-      $("clearDrilldown").addEventListener("click", () => setDrilldown(selectedService));
+
+      $("notifyBtn").addEventListener("click", () => {
+        if (!("Notification" in window)) return;
+        if (notifyEnabled) {
+          notifyEnabled = false;
+          $("notifyBtn").classList.remove("active");
+          $("notifyBtn").textContent = "Alerts: OFF";
+          return;
+        }
+        Notification.requestPermission().then((perm) => {
+          notifyEnabled = perm === "granted";
+          $("notifyBtn").classList.toggle("active", notifyEnabled);
+          $("notifyBtn").textContent = notifyEnabled ? "Alerts: ON" : "Alerts: Blocked";
+        }).catch(() => {});
+      });
+
+      $("themeBtn").addEventListener("click", toggleTheme);
+      window.addEventListener("storage", (e) => {
+        if (e.key === "color-scheme") {
+          const meta = document.querySelector('meta[name="color-scheme"]');
+          meta.content = e.newValue === "light" || e.newValue === "dark" ? e.newValue : "light dark";
+          updateThemeButton();
+        }
+      });
+
+      const dlg = $("inspectorDialog");
+      if (!("closedBy" in HTMLDialogElement.prototype)) {
+        dlg.addEventListener("click", (event) => {
+          if (event.target !== dlg) return;
+          const rect = dlg.getBoundingClientRect();
+          const inside = (
+            rect.top <= event.clientY &&
+            event.clientY <= rect.top + rect.height &&
+            rect.left <= event.clientX &&
+            event.clientX <= rect.left + rect.width
+          );
+          if (!inside) dlg.close();
+        });
+      }
+
+      document.addEventListener("keydown", (e) => {
+        if (dlg.open) return;
+        const tag = document.activeElement ? document.activeElement.tagName : "";
+        if (e.key === "/" && tag !== "INPUT" && tag !== "SELECT") {
+          e.preventDefault();
+          $("searchInput").focus();
+        } else if (e.key === "r" && tag !== "INPUT" && tag !== "SELECT" && !e.metaKey && !e.ctrlKey) {
+          fetchStatus();
+        } else if (e.key === "Escape" && selectedService) {
+          setDrilldown(selectedService);
+          renderServices(latestServices, latestChecks);
+        }
+      });
+
+      $("clearDrilldown").addEventListener("click", () => {
+        setDrilldown(selectedService);
+        renderServices(latestServices, latestChecks);
+      });
       $("serviceFilter").addEventListener("change", () => {
         const val = $("serviceFilter").value;
         selectedService = val === "all" ? null : val;
         $("drilldownChip").classList.toggle("show", Boolean(selectedService));
         if (selectedService) $("drilldownLabel").textContent = `filter: ${selectedService}`;
+        renderServices(latestServices, latestChecks);
         renderTransitions();
         renderChecks();
       });
       $("statusFilter").addEventListener("change", renderChecks);
       $("searchInput").addEventListener("input", renderChecks);
       $("exportCsvBtn").addEventListener("click", exportCsv);
+
+      updateThemeButton();
       fetchStatus();
-      schedule();
     })();
   </script>
 </body>
