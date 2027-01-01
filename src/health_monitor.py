@@ -19,7 +19,9 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from collections.abc import Mapping
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote_plus
 from urllib.request import Request, urlopen
 
 try:
@@ -31,6 +33,11 @@ try:
     from psycopg_pool import ConnectionPool
 except ImportError:
     ConnectionPool = None
+
+try:
+    from src.status_ui import render_status_dashboard_html
+except ImportError:
+    from status_ui import render_status_dashboard_html
 
 
 @dataclass(frozen=True)
@@ -83,6 +90,7 @@ class Metrics:
         self.started_at = time.monotonic()
         self.checks: dict[tuple[str, str], int] = {}
         self.transitions: dict[tuple[str, str], int] = {}
+        self.alerts: dict[tuple[str, str, str], int] = {}
         self.failures: dict[str, int] = {}
         self.latencies: dict[str, list[float]] = {}
         self.last_check: dict[str, float] = {}
@@ -104,6 +112,11 @@ class Metrics:
         with self._lock:
             key = (service, event)
             self.transitions[key] = self.transitions.get(key, 0) + 1
+
+    def record_alert(self, service: str, event: str, outcome: str) -> None:
+        with self._lock:
+            key = (service, event, outcome)
+            self.alerts[key] = self.alerts.get(key, 0) + 1
 
     def record_cycle(self) -> None:
         with self._lock:
@@ -153,6 +166,10 @@ class Metrics:
                 lines.append(f'monitor_probe_freshness_seconds{{service="{service}"}} {max(0.0, now - checked_at):.2f}')
             for (service, event), count in sorted(self.transitions.items()):
                 lines.append(f'monitor_state_transitions_total{{service="{service}",event="{event}"}} {count}')
+            for (service, event, outcome), count in sorted(self.alerts.items()):
+                lines.append(
+                    f'monitor_alerts_sent_total{{service="{service}",event="{event}",outcome="{outcome}"}} {count}'
+                )
         return "\n".join(lines) + "\n"
 
 
@@ -329,6 +346,24 @@ class PostgresHistoryStore:
             self._pool = None
 
 
+def resolve_database_url(env: Mapping[str, str] | None = None) -> str:
+    """Return DATABASE_URL or build a PostgreSQL DSN from DB_* environment variables."""
+    source = os.environ if env is None else env
+    direct = source.get("DATABASE_URL", "").strip()
+    if direct:
+        return direct
+    host = source.get("DB_HOST", "").strip()
+    if not host:
+        return ""
+    user = quote_plus(source.get("DB_USER", "healthcheck").strip() or "healthcheck")
+    password = quote_plus(source.get("DB_PASSWORD", ""))
+    port = source.get("DB_PORT", "5432").strip() or "5432"
+    dbname = source.get("DB_NAME", "healthcheck").strip() or "healthcheck"
+    sslmode = source.get("DB_SSLMODE", "require").strip() or "require"
+    auth = f"{user}:{password}@" if password else f"{user}@"
+    return f"postgresql://{auth}{host}:{port}/{dbname}?sslmode={quote_plus(sslmode)}"
+
+
 def create_history_store(
     *,
     database_url: str,
@@ -391,6 +426,16 @@ def _read_json(path: Path) -> dict[str, Any]:
     return value
 
 
+def _parse_json_object(raw: str, source_name: str) -> dict[str, Any]:
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON in {source_name}: {exc.msg}") from exc
+    if not isinstance(value, dict):
+        raise ValueError(f"Configuration root must be a JSON object: {source_name}")
+    return value
+
+
 def _validate_positive_number(
     value: Any,
     field_name: str,
@@ -414,9 +459,19 @@ def _validate_positive_number(
 def load_configuration(
     services_path: Path,
     thresholds_path: Path,
+    services_json: str = "",
+    thresholds_json: str = "",
 ) -> tuple[list[Service], Thresholds]:
-    service_data = _read_json(services_path)
-    threshold_data = _read_json(thresholds_path)
+    service_data = (
+        _parse_json_object(services_json, "SERVICES_JSON")
+        if services_json.strip()
+        else _read_json(services_path)
+    )
+    threshold_data = (
+        _parse_json_object(thresholds_json, "THRESHOLDS_JSON")
+        if thresholds_json.strip()
+        else _read_json(thresholds_path)
+    )
     raw_services = service_data.get("services")
     if not isinstance(raw_services, list) or not raw_services:
         raise ValueError("services.json must contain a non-empty 'services' array")
@@ -646,10 +701,16 @@ class AlertManager:
         webhook_url: str,
         cooldown_seconds: float = 300,
         opener: Any = urlopen,
+        max_attempts: int = 3,
+        backoff_seconds: float = 0.5,
+        sleep_fn: Any = time.sleep,
     ) -> None:
         self.webhook_url = webhook_url
         self.cooldown_seconds = max(0.0, cooldown_seconds)
         self._opener = opener
+        self.max_attempts = max(1, max_attempts)
+        self.backoff_seconds = max(0.0, backoff_seconds)
+        self._sleep = sleep_fn
         self._last_sent: dict[str, float] = {}
         self._lock = threading.Lock()
 
@@ -680,11 +741,44 @@ class AlertManager:
             headers={"Content-Type": "application/json", "User-Agent": "server-health-check/1.0"},
             method="POST",
         )
-        try:
-            with self._opener(request, timeout=3) as response:
-                return 200 <= response.status < 300
-        except (OSError, URLError, TimeoutError):
-            return False
+        for attempt in range(1, self.max_attempts + 1):
+            try:
+                with self._opener(request, timeout=3) as response:
+                    if 200 <= response.status < 300:
+                        return True
+                    if 400 <= response.status < 500:
+                        return False
+            except HTTPError as exc:
+                if 400 <= exc.code < 500:
+                    return False
+            except (OSError, URLError, TimeoutError):
+                pass
+            if attempt < self.max_attempts and self.backoff_seconds > 0:
+                self._sleep(self.backoff_seconds * (2 ** (attempt - 1)))
+        return False
+
+
+def dispatch_alert(
+    executor: ThreadPoolExecutor,
+    alerts: AlertManager,
+    metrics: Metrics,
+    service_name: str,
+    transition: str,
+    status: str,
+    detail: str,
+) -> Any:
+    """Submit webhook delivery in the background so retries never block the probe cycle."""
+
+    def _send_and_record() -> bool:
+        delivered = alerts.send(service_name, transition, status, detail)
+        metrics.record_alert(
+            service_name,
+            transition,
+            "sent" if delivered else "failed",
+        )
+        return delivered
+
+    return executor.submit(_send_and_record)
 
 
 class DedicatedServer:
@@ -765,9 +859,7 @@ class DedicatedServer:
                     }
                     body = json.dumps(payload, sort_keys=True).encode("utf-8")
                     if path == "/":
-                        body = ("<!doctype html><html><body><h1>Server Health Status</h1>"
-                                "<pre>" + json.dumps(payload, sort_keys=True, indent=2) +
-                                "</pre></body></html>").encode("utf-8")
+                        body = render_status_dashboard_html()
                         content_type = "text/html; charset=utf-8"
                     else:
                         content_type = "application/json"
@@ -818,14 +910,19 @@ def run_monitor() -> None:
     cooldown = float(os.getenv("ALERT_COOLDOWN_SECONDS", "300"))
     if not math.isfinite(cooldown) or cooldown < 0:
         raise ValueError("ALERT_COOLDOWN_SECONDS must be finite and non-negative")
-    services, thresholds = load_configuration(services_path, thresholds_path)
+    services, thresholds = load_configuration(
+        services_path,
+        thresholds_path,
+        services_json=os.getenv("SERVICES_JSON", ""),
+        thresholds_json=os.getenv("THRESHOLDS_JSON", ""),
+    )
     logger = JsonlLogger(log_path)
     states = {service.name: ServiceState() for service in services}
     metrics = Metrics()
     status_auth_user = os.getenv("STATUS_AUTH_USER", "").strip()
     status_auth_password = os.getenv("STATUS_AUTH_PASSWORD", "").strip()
     history = create_history_store(
-        database_url=os.getenv("DATABASE_URL", ""),
+        database_url=resolve_database_url(),
         database_path=database_path,
         retention_days=retention_days,
         status_auth_user=status_auth_user,
@@ -859,10 +956,16 @@ def run_monitor() -> None:
     })
 
     try:
-        with ThreadPoolExecutor(
-            max_workers=len(services),
-            thread_name_prefix="health-check",
-        ) as executor:
+        with (
+            ThreadPoolExecutor(
+                max_workers=len(services),
+                thread_name_prefix="health-check",
+            ) as executor,
+            ThreadPoolExecutor(
+                max_workers=2,
+                thread_name_prefix="alert-dispatch",
+            ) as alert_executor,
+        ):
             while not shutdown.stopping:
                 cycle_started = time.monotonic()
                 futures = {
@@ -916,8 +1019,11 @@ def run_monitor() -> None:
                             new_state.status,
                             result.detail,
                         )
-                        if transition in {"unhealthy", "ready", "recovered"}:
-                            alerts.send(
+                        if transition in {"unhealthy", "ready", "recovered"} and alerts.webhook_url:
+                            dispatch_alert(
+                                alert_executor,
+                                alerts,
+                                metrics,
                                 service.name,
                                 transition,
                                 new_state.status,

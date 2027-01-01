@@ -1,0 +1,20 @@
+{
+  "services": [
+    {
+      "name": "self-health",
+      "type": "http",
+      "url": "http://127.0.0.1:8088/health",
+      "expected_status": 200,
+      "max_latency_ms": 500,
+      "startup_grace_seconds": 15
+    },
+    {
+      "name": "github-status",
+      "type": "http",
+      "url": "https://www.githubstatus.com/api/v2/status.json",
+      "expected_status": 200,
+      "max_latency_ms": 1500,
+      "startup_grace_seconds": 15
+    }
+  ]
+}

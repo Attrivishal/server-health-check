@@ -20,6 +20,7 @@ from src.health_monitor import (
     Thresholds,
     check_service,
     create_history_store,
+    dispatch_alert,
     evaluate_result,
     load_configuration,
     update_heartbeat,
@@ -108,6 +109,74 @@ class FoundationTests(unittest.TestCase):
         self.assertEqual(sent[0]["service"], "web")
         self.assertEqual(sent[0]["severity"], "critical")
         self.assertTrue(sent[0]["incident"])
+
+    def test_alert_retries_transient_errors_with_backoff(self):
+        attempts = []
+        sleeps = []
+
+        class Response:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        def opener(_request, timeout):
+            attempts.append(timeout)
+            if len(attempts) < 2:
+                raise TimeoutError("transient timeout")
+            return Response()
+
+        alerts = AlertManager(
+            "https://hooks.example.test",
+            cooldown_seconds=0,
+            opener=opener,
+            max_attempts=3,
+            backoff_seconds=0.5,
+            sleep_fn=sleeps.append,
+        )
+        self.assertTrue(alerts.send("web", "unhealthy", "unhealthy", "failed"))
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(sleeps, [0.5])
+
+    def test_alert_does_not_retry_client_4xx_response(self):
+        attempts = []
+        sleeps = []
+
+        class BadRequestResponse:
+            status = 400
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        def opener(_request, timeout):
+            attempts.append(timeout)
+            return BadRequestResponse()
+
+        alerts = AlertManager(
+            "https://hooks.example.test",
+            cooldown_seconds=0,
+            opener=opener,
+            max_attempts=3,
+            backoff_seconds=0.5,
+            sleep_fn=sleeps.append,
+        )
+        self.assertFalse(alerts.send("web", "unhealthy", "unhealthy", "bad payload"))
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(sleeps, [])
+
+    def test_metrics_export_alert_delivery_outcomes(self):
+        metrics = Metrics()
+        metrics.record_alert("web", "unhealthy", "sent")
+        metrics.record_alert("web", "unhealthy", "failed")
+        rendered = metrics.render()
+        self.assertIn('monitor_alerts_sent_total{service="web",event="unhealthy",outcome="sent"} 1', rendered)
+        self.assertIn('monitor_alerts_sent_total{service="web",event="unhealthy",outcome="failed"} 1', rendered)
 
 
 class _FakeCursor:
@@ -247,6 +316,15 @@ class ReliabilityAndShutdownTests(unittest.TestCase):
         server.stop(timeout_seconds=2.0)
         self.assertIsNone(server._server)
         self.assertIsNone(server._thread)
+
+    def test_status_dashboard_html_uses_live_api_without_dummy_data(self):
+        from src.status_ui import render_status_dashboard_html
+
+        html = render_status_dashboard_html().decode("utf-8")
+        self.assertIn("fetch(\"/api/status\"", html)
+        self.assertIn("Server Health Check", html)
+        self.assertNotIn("github-status", html)
+        self.assertNotIn("slowweb", html)
 
 
 class MonitorHeartbeatTests(unittest.TestCase):
@@ -1057,6 +1135,133 @@ class NetworkCheckTests(unittest.TestCase):
 
         self.assertFalse(result.ok)
         self.assertTrue(result.detail)
+
+    def test_dispatch_alert_runs_in_background_and_records_metric(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_opener(_request, timeout=3):
+            started.set()
+            release.wait(timeout=2)
+
+            class _Resp:
+                status = 200
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_args):
+                    return False
+
+            return _Resp()
+
+        alerts = AlertManager(
+            "http://example.invalid/hook",
+            cooldown_seconds=0,
+            opener=slow_opener,
+            max_attempts=1,
+        )
+        metrics = Metrics()
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = dispatch_alert(
+                executor,
+                alerts,
+                metrics,
+                "web",
+                "unhealthy",
+                "unhealthy",
+                "timeout",
+            )
+            self.assertTrue(started.wait(timeout=1))
+            self.assertFalse(future.done())
+            release.set()
+            self.assertTrue(future.result(timeout=2))
+
+        rendered = metrics.render()
+        self.assertIn(
+            'monitor_alerts_sent_total{service="web",event="unhealthy",outcome="sent"} 1',
+            rendered,
+        )
+
+    def test_load_configuration_supports_env_json_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            services_file = tmp_path / "missing_services.json"
+            thresholds_file = tmp_path / "missing_thresholds.json"
+            services, thresholds = load_configuration(
+                services_file,
+                thresholds_file,
+                services_json=json.dumps({
+                    "services": [
+                        {
+                            "name": "api",
+                            "type": "http",
+                            "url": "https://example.com/health",
+                            "expected_status": 200,
+                            "max_latency_ms": 800,
+                            "startup_grace_seconds": 10,
+                        }
+                    ]
+                }),
+                thresholds_json=json.dumps({
+                    "check_interval_seconds": 5,
+                    "timeout_seconds": 2,
+                    "max_consecutive_failures": 3,
+                }),
+            )
+            self.assertEqual(len(services), 1)
+            self.assertEqual(services[0].name, "api")
+            self.assertEqual(thresholds.check_interval_seconds, 5)
+
+    def test_migrate_requires_database_url_and_executes_sql(self):
+        from src.migrate import run_migrations
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sql_path = Path(tmp) / "001_init.sql"
+            sql_path.write_text("CREATE TABLE IF NOT EXISTS t (id INT);", encoding="utf-8")
+
+            with self.assertRaises(ValueError):
+                run_migrations("", sql_path)
+
+            executed = []
+
+            class _FakeConn:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_args):
+                    return False
+
+                def execute(self, sql):
+                    executed.append(sql)
+
+                def commit(self):
+                    executed.append("COMMIT")
+
+            run_migrations("postgresql://user:pass@host:5432/db", sql_path, connector=lambda _u: _FakeConn())
+            self.assertEqual(executed, ["CREATE TABLE IF NOT EXISTS t (id INT);", "COMMIT"])
+
+    def test_resolve_database_url_builds_dsn_from_db_env(self):
+        from src.health_monitor import resolve_database_url
+
+        self.assertEqual(
+            resolve_database_url({"DATABASE_URL": "postgresql://direct/db"}),
+            "postgresql://direct/db",
+        )
+        self.assertEqual(resolve_database_url({}), "")
+        dsn = resolve_database_url({
+            "DB_HOST": "rds.internal",
+            "DB_PORT": "5432",
+            "DB_NAME": "healthcheck",
+            "DB_USER": "healthcheck",
+            "DB_PASSWORD": "p@ss/word",
+        })
+        self.assertEqual(
+            dsn,
+            "postgresql://healthcheck:p%40ss%2Fword@rds.internal:5432/healthcheck?sslmode=require",
+        )
 
 
 if __name__ == "__main__":
