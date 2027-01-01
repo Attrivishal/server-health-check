@@ -147,7 +147,7 @@ jobs:
           ignore-unfixed: true
       - name: Upload Trivy image SARIF artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: trivy-image-sarif
           path: trivy-image-results.sarif
@@ -225,7 +225,7 @@ jobs:
           exit-code: "0"
       - name: Upload Trivy Terraform SARIF artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: trivy-terraform-sarif
           path: trivy-terraform-results.sarif
