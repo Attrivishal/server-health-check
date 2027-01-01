@@ -1,35 +1,34 @@
-# AWS ECS OIDC deployment template (manual, not enabled)
+# AWS ECS OIDC deployment workflow (manual, gated by environment & confirmation)
 #
-# Status: TEMPLATE ONLY — NOT an active ECS deployment workflow.
-# This workflow builds and pushes an immutable image tag to ECR and intentionally
-# stops before mutating ECS. It has NOT been executed against live AWS.
-# Do NOT add long-lived AWS access keys to GitHub Secrets.
+# Status: CI CONFIGURATION READY — NOT executed against live AWS until Phase 4 approval.
+# Builds and scans an immutable container image, pushes to ECR, runs the one-off
+# PostgreSQL migration task, deploys the updated task definition to ECS Fargate,
+# and waits for service stability.
 #
-# Required GitHub Environment (`aws-deploy`) configuration before running:
-#   Variables:
-#     - AWS_REGION               (e.g. us-east-1)
-#     - AWS_DEPLOY_ROLE_ARN      (non-root IAM role ARN trusting GitHub OIDC)
-#     - ECR_REPOSITORY_NAME      (e.g. server-health-check-dev)
-#     - ECS_CLUSTER_NAME         (e.g. server-health-check-dev)
-#     - ECS_SERVICE_NAME         (e.g. server-health-check-dev)
-#     - ECS_CONTAINER_NAME       (default: monitor)
-#
-# Required IAM trust policy condition:
-#   token.actions.githubusercontent.com:sub = repo:Attrivishal/server-health-check:environment:aws-deploy
-#   token.actions.githubusercontent.com:aud = sts.amazonaws.com
+# Required GitHub Environment (`aws-deploy`) variables:
+#   - AWS_REGION               (e.g. us-east-1)
+#   - AWS_DEPLOY_ROLE_ARN      (non-root IAM role ARN trusting GitHub OIDC)
+#   - ECR_REPOSITORY_NAME      (e.g. shc-portfolio-dev)
+#   - ECS_CLUSTER_NAME         (e.g. shc-portfolio-dev)
+#   - ECS_SERVICE_NAME         (e.g. shc-portfolio-dev)
+#   - ECS_MIGRATE_TASK_DEF     (e.g. shc-portfolio-dev-migrate)
+#   - ECS_SUBNETS              (comma-separated private subnet IDs)
+#   - ECS_SECURITY_GROUPS      (comma-separated ECS security group IDs)
+#   - ECS_CONTAINER_NAME       (optional, default: monitor)
+#   - ALB_HEALTH_URL           (optional, e.g. https://.../health)
 
-name: AWS ECS OIDC deployment template (manual, not enabled)
+name: AWS ECS OIDC deployment
 
 on:
   workflow_dispatch:
     inputs:
       confirm_deploy:
-        description: "Type DEPLOY to confirm running this template (builds/pushes ECR image only)"
+        description: "Type DEPLOY to confirm running this deployment"
         required: true
         type: string
         default: "NO"
       image_tag:
-        description: "Immutable image tag to push (defaults to git short SHA if blank)"
+        description: "Immutable image tag to push (defaults to sha-<short>)"
         required: false
         type: string
         default: ""
@@ -39,11 +38,11 @@ permissions:
   contents: read
 
 jobs:
-  build-push-ecr-template:
-    name: Build and push image to ECR (template stops before ECS update)
+  deploy-ecs:
+    name: Build, scan, migrate, and deploy to ECS
     if: ${{ github.event.inputs.confirm_deploy == 'DEPLOY' && vars.AWS_DEPLOY_ROLE_ARN != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     environment: aws-deploy
     steps:
       - name: Check out repository
@@ -56,8 +55,11 @@ jobs:
           ECR_REPOSITORY_NAME: ${{ vars.ECR_REPOSITORY_NAME }}
           ECS_CLUSTER_NAME: ${{ vars.ECS_CLUSTER_NAME }}
           ECS_SERVICE_NAME: ${{ vars.ECS_SERVICE_NAME }}
+          ECS_MIGRATE_TASK_DEF: ${{ vars.ECS_MIGRATE_TASK_DEF }}
+          ECS_SUBNETS: ${{ vars.ECS_SUBNETS }}
+          ECS_SECURITY_GROUPS: ${{ vars.ECS_SECURITY_GROUPS }}
         run: |
-          for var_name in AWS_REGION AWS_DEPLOY_ROLE_ARN ECR_REPOSITORY_NAME ECS_CLUSTER_NAME ECS_SERVICE_NAME; do
+          for var_name in AWS_REGION AWS_DEPLOY_ROLE_ARN ECR_REPOSITORY_NAME ECS_CLUSTER_NAME ECS_SERVICE_NAME ECS_MIGRATE_TASK_DEF ECS_SUBNETS ECS_SECURITY_GROUPS; do
             if [ -z "${!var_name}" ]; then
               echo "::error::Missing required GitHub environment variable: ${var_name}"
               exit 1
@@ -78,27 +80,97 @@ jobs:
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build and push immutable Docker image
+      - name: Build immutable Docker image
         id: build-image
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY_NAME }}
           REQUESTED_TAG: ${{ github.event.inputs.image_tag }}
         run: |
-          IMAGE_TAG="${REQUESTED_TAG:-$(git rev-parse --short=12 HEAD)}"
+          IMAGE_TAG="${REQUESTED_TAG:-sha-$(git rev-parse --short=12 HEAD)}"
           IMAGE_URI="${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
           docker build -t "$IMAGE_URI" .
-          docker push "$IMAGE_URI"
           echo "image_uri=${IMAGE_URI}" >> "$GITHUB_OUTPUT"
 
-      - name: Stop before ECS mutation (template placeholder)
+      - name: Set up Trivy
+        uses: aquasecurity/setup-trivy@v0.3.1
+        with:
+          version: v0.77.0
+
+      - name: Scan image before push (fail on HIGH,CRITICAL)
+        uses: aquasecurity/trivy-action@v0.32.0
+        with:
+          skip-setup-trivy: true
+          image-ref: ${{ steps.build-image.outputs.image_uri }}
+          scan-type: image
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+
+      - name: Push immutable image to ECR
+        env:
+          IMAGE_URI: ${{ steps.build-image.outputs.image_uri }}
+        run: docker push "$IMAGE_URI"
+
+      - name: Run one-off PostgreSQL migration task
+        env:
+          ECS_CLUSTER_NAME: ${{ vars.ECS_CLUSTER_NAME }}
+          ECS_MIGRATE_TASK_DEF: ${{ vars.ECS_MIGRATE_TASK_DEF }}
+          ECS_SUBNETS: ${{ vars.ECS_SUBNETS }}
+          ECS_SECURITY_GROUPS: ${{ vars.ECS_SECURITY_GROUPS }}
+        run: |
+          TASK_ARN=$(aws ecs run-task \
+            --cluster "$ECS_CLUSTER_NAME" \
+            --launch-type FARGATE \
+            --task-definition "$ECS_MIGRATE_TASK_DEF" \
+            --network-configuration "awsvpcConfiguration={subnets=[${ECS_SUBNETS}],securityGroups=[${ECS_SECURITY_GROUPS}],assignPublicIp=DISABLED}" \
+            --query 'tasks[0].taskArn' \
+            --output text)
+          aws ecs wait tasks-stopped --cluster "$ECS_CLUSTER_NAME" --tasks "$TASK_ARN"
+          EXIT_CODE=$(aws ecs describe-tasks \
+            --cluster "$ECS_CLUSTER_NAME" \
+            --tasks "$TASK_ARN" \
+            --query 'tasks[0].containers[0].exitCode' \
+            --output text)
+          if [ "$EXIT_CODE" != "0" ]; then
+            echo "::error::Migration task failed with exit code ${EXIT_CODE}"
+            exit 1
+          fi
+
+      - name: Download current ECS task definition
         env:
           ECS_CLUSTER_NAME: ${{ vars.ECS_CLUSTER_NAME }}
           ECS_SERVICE_NAME: ${{ vars.ECS_SERVICE_NAME }}
-          ECS_CONTAINER_NAME: ${{ vars.ECS_CONTAINER_NAME || 'monitor' }}
-          IMAGE_URI: ${{ steps.build-image.outputs.image_uri }}
         run: |
-          echo "Built and pushed image URI: ${IMAGE_URI}"
-          echo "Template intentionally stops here — ECS task definition rendering, update, wait-for-stability, and rollback are NOT implemented yet."
-          echo "Target placeholders: cluster='${ECS_CLUSTER_NAME}', service='${ECS_SERVICE_NAME}', container='${ECS_CONTAINER_NAME}'."
-          exit 0
+          TASK_DEF_ARN=$(aws ecs describe-services \
+            --cluster "$ECS_CLUSTER_NAME" \
+            --services "$ECS_SERVICE_NAME" \
+            --query 'services[0].taskDefinition' \
+            --output text)
+          aws ecs describe-task-definition \
+            --task-definition "$TASK_DEF_ARN" \
+            --query 'taskDefinition' > task-def.json
+
+      - name: Render updated ECS task definition
+        id: render-task-def
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-def.json
+          container-name: ${{ vars.ECS_CONTAINER_NAME || 'monitor' }}
+          image: ${{ steps.build-image.outputs.image_uri }}
+
+      - name: Deploy to ECS Fargate and wait for stability
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.render-task-def.outputs.task-definition }}
+          service: ${{ vars.ECS_SERVICE_NAME }}
+          cluster: ${{ vars.ECS_CLUSTER_NAME }}
+          wait-for-service-stability: true
+
+      - name: Smoke-test ALB health endpoint (when configured)
+        if: ${{ vars.ALB_HEALTH_URL != '' }}
+        env:
+          ALB_HEALTH_URL: ${{ vars.ALB_HEALTH_URL }}
+        run: |
+          curl -fsS --retry 5 --retry-delay 5 "$ALB_HEALTH_URL" | grep -q '"status":"ok"'
