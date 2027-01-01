@@ -1,0 +1,68 @@
+{
+  "services": [
+    {
+      "name": "github-status",
+      "type": "http",
+      "url": "https://www.githubstatus.com/api/v2/status.json",
+      "expected_status": 200,
+      "max_latency_ms": 1500,
+      "startup_grace_seconds": 15
+    },
+    {
+      "name": "cloudflare-status",
+      "type": "http",
+      "url": "https://www.cloudflarestatus.com/api/v2/status.json",
+      "expected_status": 200,
+      "max_latency_ms": 1500,
+      "startup_grace_seconds": 15
+    },
+    {
+      "name": "discord-status",
+      "type": "http",
+      "url": "https://discordstatus.com/api/v2/status.json",
+      "expected_status": 200,
+      "max_latency_ms": 1500,
+      "startup_grace_seconds": 15
+    },
+    {
+      "name": "example-com",
+      "type": "http",
+      "url": "https://example.com/",
+      "expected_status": 200,
+      "max_latency_ms": 1500,
+      "startup_grace_seconds": 15
+    },
+    {
+      "name": "httpbin-ok",
+      "type": "http",
+      "url": "https://httpbin.org/status/200",
+      "expected_status": 200,
+      "max_latency_ms": 2000,
+      "startup_grace_seconds": 15
+    },
+    {
+      "name": "httpbin-slow",
+      "type": "http",
+      "url": "https://httpbin.org/delay/2",
+      "expected_status": 200,
+      "max_latency_ms": 1500,
+      "startup_grace_seconds": 15
+    },
+    {
+      "name": "cloudflare-dns-tcp",
+      "type": "tcp",
+      "host": "1.1.1.1",
+      "port": 443,
+      "max_latency_ms": 500,
+      "startup_grace_seconds": 15
+    },
+    {
+      "name": "google-dns-tcp",
+      "type": "tcp",
+      "host": "8.8.8.8",
+      "port": 443,
+      "max_latency_ms": 500,
+      "startup_grace_seconds": 15
+    }
+  ]
+}

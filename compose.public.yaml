@@ -1,0 +1,14 @@
+# Optional Docker Compose override to monitor polite public endpoints
+# instead of the local Compose demo targets (web, redis, slowweb).
+#
+# Start with Prometheus + Grafana:
+#   docker compose -f compose.yaml -f compose.public.yaml --profile observability up -d --build
+#
+# Stop and remove demo volumes:
+#   docker compose -f compose.yaml -f compose.public.yaml --profile observability down -v --remove-orphans
+
+services:
+  monitor:
+    volumes:
+      - ./config/services.public.json:/app/config/services.json:ro
+      - ./config/thresholds.public.json:/app/config/thresholds.json:ro

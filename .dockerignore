@@ -8,5 +8,9 @@ test_support
 evidence
 logs/*
 README.md
-install.sh
-checkup.sh
+legacy
+infra
+observability
+scripts
+.env
+.env.*

@@ -1,0 +1,5 @@
+{
+  "check_interval_seconds": 20,
+  "timeout_seconds": 5,
+  "max_consecutive_failures": 2
+}
