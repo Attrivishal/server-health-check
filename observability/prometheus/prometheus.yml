@@ -5,6 +5,10 @@ global:
     environment: local-compose
     telemetry_type: synthetic-demo
 
+rule_files:
+  - alerts.yml
+  - slo_rules.yml
+
 scrape_configs:
   - job_name: server-health-monitor
     metrics_path: /metrics
@@ -13,3 +17,16 @@ scrape_configs:
         labels:
           app: server-health-check
           telemetry_source: synthetic
+
+
+
+
+
+
+
+
+
+
+
+
+

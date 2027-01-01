@@ -1,0 +1,46 @@
+replicaCount: 1
+
+image:
+  repository: server-health-check-monitor
+  tag: "latest"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  statusPort: 8088
+  metricsPort: 9090
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+config:
+  services:
+    services:
+      - name: self-health
+        type: http
+        url: http://127.0.0.1:8088/health
+        expected_status: 200
+        max_latency_ms: 500
+        startup_grace_seconds: 15
+  thresholds:
+    check_interval_seconds: 9
+    timeout_seconds: 2
+    max_consecutive_failures: 2

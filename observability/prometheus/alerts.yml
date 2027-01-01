@@ -1,0 +1,38 @@
+groups:
+  - name: server-health-check
+    rules:
+      - alert: MonitorStale
+        expr: monitor_probe_freshness_seconds > 30
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Monitor probe is stale for {{ $labels.service }}"
+          description: "No completed health probe for {{ $labels.service }} in over 30 seconds (current: {{ $value }}s)."
+
+      - alert: ServiceUnhealthy
+        expr: monitor_service_status{status="unhealthy"} == 1
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Service {{ $labels.service }} is unhealthy"
+          description: "{{ $labels.service }} crossed the consecutive failure threshold."
+
+      - alert: ServiceDegraded
+        expr: monitor_service_status{status="degraded"} == 1
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Service {{ $labels.service }} is degraded (high latency)"
+          description: "{{ $labels.service }} is returning expected status but exceeding its latency target."
+
+      - alert: AlertDeliveryFailed
+        expr: increase(monitor_alerts_sent_total{outcome="failed"}[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Alert webhook delivery failed for {{ $labels.service }}"
+          description: "Failed to deliver {{ $labels.event }} webhook alert after retries."

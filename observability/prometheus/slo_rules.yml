@@ -1,0 +1,67 @@
+groups:
+  - name: server-health-check-slo-recording
+    rules:
+      # 99.9% availability SLO target (error budget = 0.001)
+      - record: shc:service_availability:ratio_rate5m
+        expr: |
+          sum by (service) (rate(monitor_checks_total{status=~"healthy|degraded"}[5m]))
+          /
+          clamp_min(sum by (service) (rate(monitor_checks_total[5m])), 1e-9)
+
+      - record: shc:service_availability:ratio_rate30m
+        expr: |
+          sum by (service) (rate(monitor_checks_total{status=~"healthy|degraded"}[30m]))
+          /
+          clamp_min(sum by (service) (rate(monitor_checks_total[30m])), 1e-9)
+
+      - record: shc:service_availability:ratio_rate1h
+        expr: |
+          sum by (service) (rate(monitor_checks_total{status=~"healthy|degraded"}[1h]))
+          /
+          clamp_min(sum by (service) (rate(monitor_checks_total[1h])), 1e-9)
+
+      - record: shc:service_availability:ratio_rate6h
+        expr: |
+          sum by (service) (rate(monitor_checks_total{status=~"healthy|degraded"}[6h]))
+          /
+          clamp_min(sum by (service) (rate(monitor_checks_total[6h])), 1e-9)
+
+      - record: shc:service_error_budget_burn:rate5m
+        expr: (1 - shc:service_availability:ratio_rate5m) / 0.001
+
+      - record: shc:service_error_budget_burn:rate30m
+        expr: (1 - shc:service_availability:ratio_rate30m) / 0.001
+
+      - record: shc:service_error_budget_burn:rate1h
+        expr: (1 - shc:service_availability:ratio_rate1h) / 0.001
+
+      - record: shc:service_error_budget_burn:rate6h
+        expr: (1 - shc:service_availability:ratio_rate6h) / 0.001
+
+  - name: server-health-check-slo-alerts
+    rules:
+      - alert: ServiceErrorBudgetBurnFast
+        expr: |
+          shc:service_error_budget_burn:rate1h > 14.4
+          and
+          shc:service_error_budget_burn:rate5m > 14.4
+        for: 2m
+        labels:
+          severity: critical
+          slo: availability-99.9
+        annotations:
+          summary: "Fast 99.9% SLO error budget burn for {{ $labels.service }}"
+          description: "Service {{ $labels.service }} is burning its 30-day error budget at >14.4x over both 5m and 1h windows."
+
+      - alert: ServiceErrorBudgetBurnSlow
+        expr: |
+          shc:service_error_budget_burn:rate6h > 6
+          and
+          shc:service_error_budget_burn:rate30m > 6
+        for: 15m
+        labels:
+          severity: warning
+          slo: availability-99.9
+        annotations:
+          summary: "Elevated 99.9% SLO error budget burn for {{ $labels.service }}"
+          description: "Service {{ $labels.service }} is burning its 30-day error budget at >6x over both 30m and 6h windows."
